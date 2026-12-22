@@ -9,6 +9,20 @@
     "access_token_env": "GOOGLE_CALENDAR_ACCESS_TOKEN",
     "refresh_token_env": "GOOGLE_CALENDAR_REFRESH_TOKEN",
     "expires_at_env": "GOOGLE_CALENDAR_TOKEN_EXPIRES_AT",
+    "env_aliases": [
+      "GOOGLE_ACCESS_TOKEN",
+      "GCAL_ACCESS_TOKEN"
+    ],
+    "service_aliases": [
+      "google_calendar",
+      "google",
+      "calendar_google",
+      "gmail_calendar",
+      "gcal"
+    ],
+    "host_hints": [
+      "www.googleapis.com/calendar"
+    ],
     "scopes": [
       "https://www.googleapis.com/auth/calendar.readonly"
     ],
@@ -28,6 +42,17 @@
     "access_token_env": "GOOGLE_GMAIL_ACCESS_TOKEN",
     "refresh_token_env": "GOOGLE_GMAIL_REFRESH_TOKEN",
     "expires_at_env": "GOOGLE_GMAIL_TOKEN_EXPIRES_AT",
+    "env_aliases": [
+      "GMAIL_ACCESS_TOKEN"
+    ],
+    "service_aliases": [
+      "google_gmail_readonly",
+      "gmail",
+      "google_gmail"
+    ],
+    "host_hints": [
+      "gmail.googleapis.com"
+    ],
     "scopes": [
       "https://www.googleapis.com/auth/gmail.readonly"
     ],
@@ -47,6 +72,17 @@
     "access_token_env": "GOOGLE_DRIVE_ACCESS_TOKEN",
     "refresh_token_env": "GOOGLE_DRIVE_REFRESH_TOKEN",
     "expires_at_env": "GOOGLE_DRIVE_TOKEN_EXPIRES_AT",
+    "env_aliases": [
+      "DRIVE_ACCESS_TOKEN"
+    ],
+    "service_aliases": [
+      "google_drive_readonly",
+      "drive",
+      "google_drive"
+    ],
+    "host_hints": [
+      "www.googleapis.com/drive"
+    ],
     "scopes": [
       "https://www.googleapis.com/auth/drive.readonly"
     ],
@@ -66,6 +102,23 @@
     "access_token_env": "MICROSOFT_CALENDAR_ACCESS_TOKEN",
     "refresh_token_env": "MICROSOFT_CALENDAR_REFRESH_TOKEN",
     "expires_at_env": "MICROSOFT_CALENDAR_TOKEN_EXPIRES_AT",
+    "env_aliases": [
+      "OUTLOOK_ACCESS_TOKEN",
+      "OUTLOOK_CALENDAR_ACCESS_TOKEN",
+      "MICROSOFT_GRAPH_ACCESS_TOKEN",
+      "MS_GRAPH_ACCESS_TOKEN"
+    ],
+    "service_aliases": [
+      "microsoft_calendar",
+      "outlook",
+      "outlook_calendar",
+      "microsoft",
+      "hotmail",
+      "calendar_outlook"
+    ],
+    "host_hints": [
+      "graph.microsoft.com"
+    ],
     "scopes": [
       "offline_access",
       "Calendars.Read"

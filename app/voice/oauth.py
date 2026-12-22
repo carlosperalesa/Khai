@@ -70,10 +70,82 @@ class OAuthManager:
         return self.providers().get(key)
 
     def provider_for_env_key(self, env_key: str):
+        key = str(env_key or '').strip()
         for service_key, spec in self.providers().items():
-            if spec.get('access_token_env') == env_key:
+            if spec.get('access_token_env') == key:
+                return service_key, spec
+        for service_key, spec in self.providers().items():
+            if key in (spec.get('env_aliases') or []):
                 return service_key, spec
         return None, None
+
+    def resolve_alias(self, text: str) -> str | None:
+        raw = str(text or '').strip().casefold()
+        if not raw:
+            return None
+        providers = self.providers()
+        if raw in providers:
+            return raw
+        normalized = raw.replace('-', ' ').replace('_', ' ')
+        has_calendar = any(w in normalized for w in ('calendar', 'calendario', 'agenda'))
+        has_mail = any(w in normalized for w in ('gmail', 'correo', 'mail', 'email'))
+        has_drive = 'drive' in normalized
+        has_google = any(w in normalized for w in ('google', 'gmail', 'gcal'))
+        has_ms = any(w in normalized for w in ('outlook', 'microsoft', 'hotmail', 'office'))
+        if has_ms and (has_calendar or not has_mail):
+            return 'microsoft_calendar' if 'microsoft_calendar' in providers else None
+        if has_google:
+            if has_calendar:
+                return 'google_calendar' if 'google_calendar' in providers else None
+            if has_drive:
+                return 'google_drive_readonly' if 'google_drive_readonly' in providers else None
+            if has_mail:
+                return 'google_gmail_readonly' if 'google_gmail_readonly' in providers else None
+            return 'google_calendar' if 'google_calendar' in providers else None
+        for service_key, spec in providers.items():
+            aliases = [a.casefold() for a in (spec.get('service_aliases') or [])]
+            if raw in aliases or normalized.replace(' ', '_') in aliases:
+                return service_key
+        return None
+
+    def match_service(self, env_key: str | None = None, service_id: str | None = None, url: str | None = None):
+        if env_key:
+            key, spec = self.provider_for_env_key(env_key)
+            if key:
+                return key, spec
+        if url:
+            low_url = str(url).lower()
+            for service_key, spec in self.providers().items():
+                if any(h.lower() in low_url for h in (spec.get('host_hints') or [])):
+                    return service_key, spec
+        if service_id:
+            key = self.resolve_alias(service_id)
+            if key:
+                return key, self.get_provider(key)
+        return None, None
+
+    def status_snapshot(self) -> list[dict]:
+        items = []
+        for key, spec in self.providers().items():
+            if self.is_connected(key):
+                state = 'connected'
+            elif self.is_configured(key):
+                state = 'ready'
+            else:
+                state = 'missing_client_creds'
+            items.append({
+                'service_key': key,
+                'label': spec['label'],
+                'provider_group': spec['provider_group'],
+                'status': state,
+                'configured': self.is_configured(key),
+                'connected': self.is_connected(key),
+                'access_token_env': spec['access_token_env'],
+                'env_aliases': list(spec.get('env_aliases') or []),
+                'host_hints': list(spec.get('host_hints') or []),
+                'redirect_uri': self.redirect_uri(spec['provider_group']),
+            })
+        return items
 
     def redirect_uri(self, provider_group: str) -> str:
         return f"{self.base_url}/oauth/callback/{provider_group}"
@@ -211,6 +283,8 @@ class OAuthManager:
         if not isinstance(access_token, str) or not access_token.strip():
             raise RuntimeError('El proveedor OAuth no devolvió access_token')
         self._put_secret(spec['access_token_env'], access_token.strip())
+        for alias_env in spec.get('env_aliases') or []:
+            self._put_secret(alias_env, access_token.strip())
 
         refresh_token = token_data.get('refresh_token')
         if isinstance(refresh_token, str) and refresh_token.strip() and spec.get('refresh_token_env'):
@@ -236,7 +310,8 @@ class OAuthManager:
         service_key, spec = self.provider_for_env_key(env_key)
         if not spec or not self.secrets:
             return None
-        current_token = self.secrets.get(env_key)
+        canonical_env = spec['access_token_env']
+        current_token = self.secrets.get(env_key) or self.secrets.get(canonical_env)
         refresh_env = spec.get('refresh_token_env')
         expires_env = spec.get('expires_at_env')
         refresh_token = self.secrets.get(refresh_env) if refresh_env else ''
@@ -271,7 +346,12 @@ class OAuthManager:
             data = resp.json()
             new_token = data.get('access_token')
             if isinstance(new_token, str) and new_token.strip():
-                self._put_secret(env_key, new_token.strip())
+                self._put_secret(canonical_env, new_token.strip())
+                if env_key != canonical_env:
+                    self._put_secret(env_key, new_token.strip())
+                for alias_env in spec.get('env_aliases') or []:
+                    if self.secrets.get(alias_env):
+                        self._put_secret(alias_env, new_token.strip())
                 new_refresh = data.get('refresh_token')
                 if isinstance(new_refresh, str) and new_refresh.strip() and refresh_env:
                     self._put_secret(refresh_env, new_refresh.strip())

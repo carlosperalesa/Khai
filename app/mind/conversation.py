@@ -566,7 +566,8 @@ class ConversationStore:
             conn.execute("UPDATE conversation_questions SET status='answered',answered_by=? "
                          "WHERE id=? AND status='open'", (source, qid))
             cid = self.journal.cycle_id('question', qid)
-            if self.journal.get(cid, conn=conn):
+            recorded = self.journal.get(cid, conn=conn)
+            if recorded and recorded['status'] in {'waiting', 'active', 'unknown'}:
                 self.journal.finish(cid, phase='answered', conn=conn)
                 incoming = self.journal.cycle_id('interaction', source)
                 if self.journal.get(incoming, conn=conn):

@@ -69,8 +69,9 @@ def _is_cognitive_discrepancy(text: str) -> bool:
 
 
 class Mind:
-    def __init__(self, llm, memory, dreams=None):
+    def __init__(self, llm, memory, dreams=None, capabilities_provider=None):
         self.llm, self.memory, self.dreams = llm, memory, dreams
+        self.capabilities_provider = capabilities_provider
 
     def process_message(self, message, task_context=None, persist=True,
                         conversation_history=None, questions=None):
@@ -97,9 +98,31 @@ class Mind:
                 + "\n".join(f"- {l}" for l in learnings) + "\n"
             )
 
+        caps_block = ""
+        if callable(self.capabilities_provider):
+            try:
+                snapshot = self.capabilities_provider() or {}
+                oauth_lines = [
+                    f"{item['service_key']} ({item['label']}): {item['status']}"
+                    for item in (snapshot.get('oauth_connections') or [])
+                ]
+                skill_lines = [
+                    f"{item['skill_id']} (cap={item.get('capability')}, prov={item.get('provider')})"
+                    for item in (snapshot.get('active_skills') or [])
+                ]
+                caps_block = (
+                    "\nCAPACIDADES Y CONEXIONES REALES DE KHAI (observadas en vivo por Senses/Voice):\n"
+                    f"- Conexiones OAuth (portal oficial de login vía /connect o connect_oauth): {'; '.join(oauth_lines) or 'ninguna'}\n"
+                    f"- Skills activas: {'; '.join(skill_lines) or 'ninguna'}\n"
+                    f"- Comandos: {', '.join(snapshot.get('commands') or [])}\n"
+                )
+            except Exception:
+                caps_block = ""
+
         system = (
             self.memory.get_system_prompt()
             + "\n" + learnings_block
+            + caps_block
             + "\nEres Mind, el router conversacional inteligente y empático de Khai. "
             "Devuelve un AssistantTurn en JSON. "
             "Puedes responder conversacionalmente con calidez humana (reply) y al mismo tiempo convocar UNA herramienta (tool_calls) en el mismo turno. "
@@ -112,6 +135,8 @@ class Mind:
             "Para consultar o cancelar un objetivo usa get_task_status o cancel_task. "
             "answer_question solo selecciona una pregunta realmente entregada y su respuesta debe copiar literalmente el mensaje del propietario; no inventes aprobaciones. "
             "Para salud interna usa get_system_status. "
+            "Si el usuario pide conectar un servicio OAuth, pide el enlace de login para Google Calendar, Gmail, Drive u Outlook, o escribe 'connect <servicio>' sin '/', usa connect_oauth(service_key) directamente (NO start_task). "
+            "Si el usuario pregunta qué capacidades, integraciones, comandos o conexiones OAuth tienes o en qué estado están, usa inspect_capabilities() o responde usando el bloque CAPACIDADES Y CONEXIONES REALES DE KHAI sin negar que existen. "
             "Interpreta objetivos como capacidad, proveedor opcional y objetivo: no deduzcas un proveedor si el usuario no lo dijo. "
             "Si nombras un proveedor, copia su mención literal en provider_source_text. No prometas entregas antes de resolver capacidad, proveedor y permisos. "
             "Marca creation_requested cuando la orden pida expresamente crear, construir o instalar una capacidad; esa orden ya autoriza la creación, aunque no autoriza secretos, efectos externos ni preferencias. "
@@ -128,7 +153,8 @@ class Mind:
             'Para conversar: {"reply":"respuesta","tool_calls":[],"preference_updates":[]}. '
             'Las otras herramientas usan arguments: revise_task(task_id,goal_revision,change), '
             'get_task_status(task_id), cancel_task(task_id), answer_question(question_id,answer), '
-            'get_system_status(), set_default_provider(capability,provider), set_user_preference(key,value). '
+            'get_system_status(), set_default_provider(capability,provider), set_user_preference(key,value), '
+            'connect_oauth(service_key), inspect_capabilities(). '
             'El esquema estructurado adjunto limita los campos y tipos.'
         )
         prompt = (

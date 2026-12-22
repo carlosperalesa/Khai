@@ -72,7 +72,7 @@ class ModuleManager:
         provider.transitions = self.model_transitions
         self.brain = Brain(provider, controller=self.model_controller)
         self.llm = self.brain
-        self.mind = Mind(self.brain, self.memory)
+        self.mind = Mind(self.brain, self.memory, capabilities_provider=lambda: self._domain_snapshot('capabilities'))
         self.pixy = PixyMind(self)
         self.rules = Rules(self.control_db)
         service_registry = ServiceRegistry(self.control_db)
@@ -115,6 +115,38 @@ class ModuleManager:
         self.heart.recovery = Recovery(self.control_db,self.senses,self.hand,self.heart_control,self.events)
 
     def _domain_snapshot(self, name):
+        if name == 'oauth':
+            oauth = getattr(self, 'oauth', None)
+            return {'connections': oauth.status_snapshot() if oauth is not None else []}
+        if name == 'capabilities':
+            oauth = getattr(self, 'oauth', None)
+            catalog = getattr(getattr(self, 'hand', None), 'catalog', None)
+            skills = []
+            if catalog is not None and hasattr(catalog, 'active'):
+                for rec in catalog.active():
+                    spec = rec.get('spec') or {}
+                    skills.append({
+                        'skill_id': rec.get('skill_id'),
+                        'capability': spec.get('capability'),
+                        'provider': spec.get('provider'),
+                        'services': [f"{s.get('service_id')}.{s.get('operation')}@{s.get('version')}"
+                                     for s in spec.get('services') or []],
+                    })
+            approved_services = []
+            for sid, sdata in sorted((self.gateway.services or {}).items()):
+                for op_name, op_spec in sorted((sdata.get('operations') or {}).items()):
+                    approved_services.append({
+                        'service_id': sid,
+                        'operation': op_name,
+                        'version': op_spec.get('version'),
+                        'effect': op_spec.get('effect'),
+                    })
+            return {
+                'oauth_connections': oauth.status_snapshot() if oauth is not None else [],
+                'active_skills': skills,
+                'approved_services': approved_services,
+                'commands': ['/connect [servicio]', '/models [1-5]', '/mode ?', '/p <consulta>', '/health', '/stop', '/help'],
+            }
         if name == 'brain':
             return {**self.model_controller.transition_snapshot(), **self.brain.diagnostic_snapshot(),
                     'transition_manager': self.model_transitions.snapshot()}

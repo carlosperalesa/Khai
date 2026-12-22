@@ -437,7 +437,15 @@ class PixyMind:
             f"{s['version']} {s['spec'].get('method')} {s['spec'].get('url')} efecto={s['spec'].get('effect')}"
             for s in self._service_records()[-10:]
         ) or "Sin servicios registrados."
-        return tasks_summary, cases_summary, rules_summary, services_summary
+        oauth = getattr(self.manager, 'oauth', None)
+        if oauth is not None and hasattr(oauth, 'status_snapshot'):
+            oauth_summary = "\n".join(
+                f"- {item['service_key']} ({item['label']}): {item['status']}"
+                for item in oauth.status_snapshot()
+            ) or "Sin proveedores OAuth configurados."
+        else:
+            oauth_summary = "Portal OAuth no disponible."
+        return tasks_summary, cases_summary, rules_summary, services_summary, oauth_summary
 
     def direct_response(self, message, source='telegram'):
         if self.journal:
@@ -591,7 +599,9 @@ class PixyMind:
                 'revisa', 'corrig', 'amplía', 'amplia', 'búsqueda más amplia')):
             return self.diagnose(request, source=source)
 
-        tasks_summary, cases_summary, rules_summary, services_summary = self._recent_context_summary()
+        context_tuple = self._recent_context_summary()
+        tasks_summary, cases_summary, rules_summary, services_summary = context_tuple[:4]
+        oauth_summary = context_tuple[4] if len(context_tuple) > 4 else "Portal OAuth no disponible."
         template = {"action": "REPLY", "target_id": None, "reply": "respuesta breve al propietario"}
 
         try:
@@ -602,14 +612,16 @@ class PixyMind:
                 'Analiza el mensaje del propietario y devuelve un JSON siguiendo esta plantilla:\n'
                 + json.dumps(template, ensure_ascii=False) + '\n'
                 '- "action": "DIAGNOSE" si pide diagnosticar, revisar qué falló o reparar un incidente con Heart; '
+                '"CONNECT_OAUTH" si pide el enlace o conectar un servicio OAuth disponible en la lista de abajo; '
                 '"APPROVE_RULE" o "ROLLBACK_RULE" si pide aprobar o revertir una regla; '
                 '"APPROVE_SERVICE" o "DENY_SERVICE" si pide aprobar o rechazar un servicio propuesto; '
                 '"REPLY" para explicar, aclarar una duda o conversar.\n'
-                '- "target_id": ID (o prefijo) de la regla o servicio al que se refiere según la lista de abajo; '
+                '- "target_id": ID (o prefijo) de la regla, servicio o service_key OAuth (ej. google_calendar, microsoft_calendar); '
                 'usa null si se refiere al más reciente o no lo especifica. El propietario nunca debe copiar IDs.\n'
                 '- "reply": tu respuesta concisa y directa al propietario (obligatoria si action es "REPLY").\n'
-                'Nunca solicites credenciales en REPLY. Voice gestiona las solicitudes formales de secretos. '
+                'Nunca solicites contraseñas ni tokens en REPLY. Sí puedes informar que existen conexiones OAuth seguras mediante `/connect <servicio>`.\n'
                 'Nunca pidas confirmaciones como "apruebas: y/n" en "reply" a menos que Heart haya emitido una propuesta activa.\n\n'
+                f'Conexiones OAuth en Voice:\n{oauth_summary}\n\n'
                 f'Estado de tareas recientes:\n{tasks_summary}\n\n'
                 f'Casos recientes de Heart:\n{cases_summary}\n\n'
                 f'Reglas de aprendizaje:\n{rules_summary}\n\n'
@@ -632,6 +644,23 @@ class PixyMind:
                 action = str(parsed.get('action') or 'REPLY').upper().strip()
                 if action == 'DIAGNOSE':
                     return self.diagnose(request, source=source)
+                if action == 'CONNECT_OAUTH':
+                    oauth = getattr(self.manager, 'oauth', None)
+                    if oauth is None:
+                        return 'El portal OAuth no está habilitado en este entorno.'
+                    target = str(parsed.get('target_id') or '').strip()
+                    key = oauth.resolve_alias(target or request) if hasattr(oauth, 'resolve_alias') else target
+                    if not key or not oauth.get_provider(key):
+                        return oauth.format_connect_menu()['text']
+                    owner_id = str(getattr(getattr(self.manager, 'telegram', None), 'user_id', 'owner'))
+                    session = oauth.start_session(key, owner_id, owner_id)
+                    if not session['ready']:
+                        return session['instructions']
+                    return (
+                        f"Enlace de un solo uso (10 min) para conectar {session['label']}:\n"
+                        f"{session['url']}\n"
+                        "Inicia sesión en la pantalla oficial del proveedor; Voice guardará y renovará los tokens."
+                    )
                 if action in {'APPROVE_RULE', 'ROLLBACK_RULE', 'APPROVE_SERVICE', 'DENY_SERVICE'}:
                     try:
                         return self._apply_governance(action, parsed.get('target_id'), source)
@@ -639,8 +668,8 @@ class PixyMind:
                         return f'No pude aplicar la decisión: {exc}'
                 reply = str(parsed.get('reply') or parsed.get('response') or '').strip()
                 if reply:
-                    if re.search(r'/us\b|/pas\b|/api\b|contrase[ñn]a|credenciales', reply, re.I):
-                        return 'La revisión interna no requiere tus credenciales. Indica qué interacción quieres revisar.'
+                    if re.search(r'/us\b|/pas\b|/api\b|contrase[ñn]a', reply, re.I):
+                        return 'La revisión interna no requiere tus credenciales. Para conectar un servicio usa `/connect <servicio>`.'
                     return reply
             return 'No pude interpretar la respuesta de supervisión. No solicité credenciales ni ejecuté cambios.'
         except Exception as exc:

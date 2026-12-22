@@ -90,8 +90,23 @@ class ReportIssueCall(Arguments):
     arguments: ReportIssueArguments
 
 
+class ConnectOAuthArguments(Arguments):
+    service_key: str = Field(pattern=r'^[a-z][a-z0-9_-]{0,63}$')
+
+
+class ConnectOAuthCall(Arguments):
+    name: Literal['connect_oauth']
+    arguments: ConnectOAuthArguments
+
+
+class InspectCapabilitiesCall(Arguments):
+    name: Literal['inspect_capabilities']
+    arguments: Arguments
+
+
 ToolCall = Annotated[Union[StartCall, ReviseCall, StatusCall, CancelCall, AnswerCall, HealthCall,
-                           DefaultProviderCall, SetPreferenceCall, ReportIssueCall],
+                           DefaultProviderCall, SetPreferenceCall, ReportIssueCall,
+                           ConnectOAuthCall, InspectCapabilitiesCall],
                      Field(discriminator='name')]
 
 

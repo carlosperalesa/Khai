@@ -437,14 +437,26 @@ Notas de episodios relevantes: {json.dumps(self._episode_context(task['request']
                             'credential_prefix': op_spec.get('credential_prefix'),
                             'effect_contract': op_spec.get('effect_contract'),
                         })
+        oauth_hints = []
+        oauth_mgr = getattr(getattr(self, 'manager', None), 'oauth', None)
+        if oauth_mgr is not None and hasattr(oauth_mgr, 'status_snapshot'):
+            for item in oauth_mgr.status_snapshot():
+                oauth_hints.append({
+                    'service_key': item['service_key'],
+                    'access_token_env': item['access_token_env'],
+                    'host_hints': item['host_hints'],
+                    'status': item['status'],
+                })
         prompt = ("Eres Hand. Investiga documentación oficial antes de declarar una operación HTTPS para cumplir el Objetivo. "
                   "No adivines campos ni cambies de proveedor silenciosamente. Usa web_search tantas veces "
                   "como aporte información; cada error de validate_descriptor debe corregirse. Termina solo "
                   "con finish_descriptor. El descriptor DEBE contener exactamente estos 15 campos: " + field_list + ". "
                   "Importante: los campos 'service_id', 'operation' y 'version' deben empezar con una letra minúscula y contener solo caracteres [a-z0-9_-] (sin puntos, ejemplo: 'v1', 'v2_5'). "
                   "Si el servicio requiere API key o autenticación, NO la pases como parámetro en la URL; declara 'credential_ref' con el nombre de la variable de entorno en mayúsculas (ej. 'PROVIDER_API_KEY') y 'credential_header' (ej. 'x-api-key'). "
+                  "Si el proveedor coincide con una conexión OAuth listada abajo, usa EXACTAMENTE su 'service_key' como 'service_id' y su 'access_token_env' como 'credential_ref' (con 'Authorization' y 'Bearer '). "
                   "Si ya existe un servicio aprobado abajo que satisface el proveedor y el objetivo (por ejemplo un endpoint gratuito/estándar compatible con parámetros por nombre como 'q'), reutilízalo con los mismos campos en finish_descriptor. "
                   "Ejemplo ilustrativo de estructura: " + json.dumps(template, ensure_ascii=False) +
+                  "\nConexiones OAuth disponibles en Voice: " + json.dumps(oauth_hints, ensure_ascii=False) +
                   "\nServicios ya aprobados compatibles con este proveedor: " + json.dumps(existing_for_provider, ensure_ascii=False) +
                   "\nObjetivo: " + str(task['request']) +
                   "\nProveedor solicitado por el propietario (RESPETAR ESTRICTAMENTE, NO sustituir): " + str(task.get('requested_provider') or 'no especificado') +

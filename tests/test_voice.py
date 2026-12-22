@@ -783,7 +783,8 @@ class MultiConversationVoiceTests(Fixture):
         self.assertEqual([button['label'] for button in HELP_BUTTONS[0]],
                          ['Mode nano', 'Mode low', 'Mode medium', 'Mode high'])
         self.assertEqual(HELP_BUTTONS[1][0]['label'], 'Ver modo actual')
-        self.assertEqual(HELP_BUTTONS[2][0]['label'], 'Mis Chats')
+        self.assertEqual(HELP_BUTTONS[2][0]['label'], 'Conexiones (/connect)')
+        self.assertEqual(HELP_BUTTONS[2][1]['label'], 'Mis Chats')
         self.assertNotIn('/archive', HELP_TEXT)
         self.assertIn('/delete [número]', HELP_TEXT)
 

@@ -104,3 +104,71 @@ def test_oauth_fastapi_routes_redirect_and_complete_secret_request(tmp_path):
         coordinator.notify.assert_called_once()
     finally:
         app.state.manager = prev_manager
+
+
+def test_oauth_aliases_and_match_service(tmp_path):
+    oauth, sec = _make_oauth(tmp_path, with_client_creds=True)
+    sec.put('MICROSOFT_OAUTH_CLIENT_ID', 'ms-cid', 0)
+    sec.put('MICROSOFT_OAUTH_CLIENT_SECRET', 'ms-csec', 0)
+
+    assert oauth.resolve_alias('Calendar de Google') == 'google_calendar'
+    assert oauth.resolve_alias('calendar de gmail') == 'google_calendar'
+    assert oauth.resolve_alias('Outlook') == 'microsoft_calendar'
+    assert oauth.resolve_alias('Primero al calendario de outlook') == 'microsoft_calendar'
+
+    key, spec = oauth.match_service(
+        env_key='OUTLOOK_ACCESS_TOKEN',
+        service_id='outlook',
+        url='https://graph.microsoft.com/v1.0/me/calendarView',
+    )
+    assert key == 'microsoft_calendar'
+    assert spec['access_token_env'] == 'MICROSOFT_CALENDAR_ACCESS_TOKEN'
+
+    snap = oauth.status_snapshot()
+    assert all('client_secret' not in str(item) and 'csec-456' not in str(item) for item in snap)
+
+
+def test_waiting_provider_explains_and_normalizes_natural_reply(tmp_path):
+    from app.mind.coordinator import Coordinator
+    from app.mind.memory import MemoryEngine
+    from app.pixy.control import ControlStore
+
+    oauth, _ = _make_oauth(tmp_path, with_client_creds=True)
+    db_path = str(tmp_path / 'control.sqlite3')
+    mem = MemoryEngine(data_dir=str(tmp_path), db_path=db_path)
+    store = ControlStore(db_path)
+    mgr = SimpleNamespace(memory=mem, store=store, state=SimpleNamespace(db_path=db_path),
+                          oauth=oauth, voice_services=None, heart=MagicMock(), telegram=SimpleNamespace(user_id='1'))
+    coord = Coordinator(mgr, MagicMock())
+    conv = coord.conversations.begin('tg:1', 'tr1', 'ver calendario', '1', '1')
+    task = store.create('tg:1', 'ver calendario', state='WAITING_PROVIDER', conversation_id=conv['conversation_id'],
+                        routing_intent={'action': 'ACTION_REQUIRED', 'extracted_goal': 'ver calendario', 'capability': 'calendar'})
+    qid = coord.conversations.question(conv['conversation_id'], 'provider', task['id'], str(task['revision']), 'WAITING_PROVIDER')
+    coord.conversations.delivered(conv['conversation_id'], 'del_1', '¿Qué proveedor quieres utilizar?', task_id=task['id'], question_id=qid, message_ids=[100])
+
+    # "Explica" must explain options and keep task in WAITING_PROVIDER
+    res_exp = coord.handle_reply('tg:2', 'Explica', conv['conversation_id'])
+    assert res_exp.handled is True
+    assert 'google_calendar' in res_exp.text
+    assert store.get(task['id'])['state'] == 'WAITING_PROVIDER'
+
+    # "Calendar de Google" must normalize to google_calendar and advance to ROUTING
+    res_ok = coord.handle_reply('tg:3', 'Calendar de Google', conv['conversation_id'])
+    assert res_ok.handled is True
+    assert 'google_calendar' in res_ok.text
+    assert store.get(task['id'])['provider_choice'] == 'google_calendar'
+    assert store.get(task['id'])['state'] == 'ROUTING'
+
+
+def test_pixy_connect_oauth_action(tmp_path):
+    import json
+    from app.pixy.pixy import PixyMind
+
+    oauth, _ = _make_oauth(tmp_path, with_client_creds=True)
+    llm = MagicMock()
+    llm.generate_content.return_value = json.dumps({'action': 'CONNECT_OAUTH', 'target_id': 'google_calendar', 'reply': ''})
+    mgr = SimpleNamespace(llm=llm, telegram=SimpleNamespace(user_id='1'), oauth=oauth,
+                          audit_db=None, journal=None, rules=None, coordinator=None, heart=None, memory=None)
+    pixy = PixyMind(mgr)
+    reply = pixy.direct_response('dame el link para conectar google calendar', source='telegram:9')
+    assert 'https://carlosperales.dev:8443/oauth/start/' in reply

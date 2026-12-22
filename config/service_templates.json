@@ -118,5 +118,29 @@
     "credential_header": "Authorization",
     "credential_prefix": "Bearer ",
     "effect_contract": null
+  },
+  "microsoft_calendar": {
+    "service_id": "microsoft_calendar",
+    "operation": "list_events",
+    "version": "v1",
+    "url": "https://graph.microsoft.com/v1.0/me/calendarView",
+    "method": "GET",
+    "parameters": [
+      "startDateTime",
+      "endDateTime",
+      "top",
+      "orderby"
+    ],
+    "content_types": [
+      "application/json"
+    ],
+    "max_bytes": 131072,
+    "timeout": 15,
+    "per_minute": 30,
+    "effect": "read",
+    "credential_ref": "MICROSOFT_CALENDAR_ACCESS_TOKEN",
+    "credential_header": "Authorization",
+    "credential_prefix": "Bearer ",
+    "effect_contract": null
   }
 }

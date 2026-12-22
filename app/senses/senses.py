@@ -5,7 +5,7 @@ from app.kernel.database import connection, migrate
 
 
 OBSERVERS = ('voice','mind','brain','memory','dreams','heart','hand','pixy','runtime',
-             'docker','network','storage','database','webhook','security')
+             'docker','network','storage','database','webhook','security','oauth','capabilities')
 
 
 class Senses:

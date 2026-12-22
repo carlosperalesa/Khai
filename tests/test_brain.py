@@ -131,7 +131,7 @@ class BrainTests(unittest.TestCase):
         payload = post.call_args.kwargs['json']
         buttons = json.loads(payload['reply_markup'])['inline_keyboard']
         callbacks = [button['callback_data'] for row in buttons for button in row]
-        self.assertEqual(callbacks, ['/mode nano', '/mode low', '/mode mid', '/mode high', '/mode ?', '/models', '/c'])
+        self.assertEqual(callbacks, ['/mode nano', '/mode low', '/mode mid', '/mode high', '/mode ?', '/models', '/connect', '/c'])
         manager = SimpleNamespace(coordinator=MagicMock(), dolphin=MagicMock())
         for row in buttons:
             for button in row:

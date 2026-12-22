@@ -29,6 +29,13 @@
   - Rutas HTTPS en `app/voice/voice.py` (`GET /oauth/start/{state}`, `GET /oauth/callback/{provider_group}`) y comando `/connect [servicio]`.
   - Renovación automática de `access_token` vía `refresh_token` en `ExternalGateway` (`external_gateway.py`), enlace directo de login automático en `Coordinator` (`WAITING_SECRET`) y plantilla completa `google_calendar` en `config/service_templates.json`.
   - Pruebas unitarias en `tests/test_oauth_portal.py` (`test_oauth_portal`, `test_voice`, `test_models_catalog`: `57 passed, 12 subtests passed`).
+- **Observabilidad Viva (`CoreEyes`/`Senses`), Conciencia OAuth en `Mind`/`Pixy` y Fix de `WAITING_PROVIDER`:**
+  - `app/senses/senses.py`, `app/bootstrap.py`, `app/voice/gateway/observation_gateway.py`: nuevos observadores `oauth` y `capabilities` en `Senses` (sin exponer secretos) y recursos `oauth_providers`/`service_templates` en `CoreEyes`.
+  - `app/mind/turn.py`, `app/mind/mind.py`, `app/voice/help.py`: herramientas `connect_oauth` e `inspect_capabilities` + bloque `CAPACIDADES Y CONEXIONES REALES DE KHAI` inyectado en vivo en `Mind` y `/connect` añadido a `/help`.
+  - `config/oauth_providers.json`, `app/voice/oauth.py`, `config/service_templates.json`: `env_aliases`, `service_aliases`, `host_hints`, `resolve_alias()`, `match_service()` (`OUTLOOK_ACCESS_TOKEN` → `microsoft_calendar`), renovación/espejo de alias y plantilla `microsoft_calendar`.
+  - `app/mind/coordinator.py`, `app/mind/conversation.py`, `app/hand/hand.py`: `WAITING_PROVIDER` ahora atiende pedidos de explicación (`"Explica"`) sin quemar `llm_calls` y normaliza lenguaje natural (`"Calendar de Google"` → `google_calendar`); `WAITING_SECRET` y `Hand.describe_service` usan matching OAuth automático.
+  - `app/pixy/pixy.py`: visibilidad sobre conexiones OAuth en `_recent_context_summary()` y nueva acción `CONNECT_OAUTH` para entregar enlaces `/oauth/start/...` desde `/p`.
+  - Verificación en vivo en `khai_core`: `Senses.listen('oauth')` / `Senses.listen('capabilities')` operativos; `Mind` enruta *"Dame el link para conectar Outlook"* y *"Connect google_calendar"* directamente a `connect_oauth`.
 - **Suites locales:** `445 passed, 39 subtests passed` (`96.00s`) + `test_mcp_readonly.py` (`5 passed`) y `test_hand.py` / `test_pixy.py` (`93 passed, 13 subtests passed`).
 
 ## Reactivación, TLS renovado, Hardening y Catálogo `/models` — 22 de diciembre de 2026

@@ -19,7 +19,9 @@ class CoreEyes:
             "core_logs": os.path.join(data_dir, "logs", "openclaw.log"),
             "publisher_logs": os.path.join(data_dir, "logs", "publisher.log"),
             "proxy_config": "config/proxy.json",
-            "system_config": "config/config.yaml"
+            "system_config": "config/config.yaml",
+            "oauth_providers": "config/oauth_providers.json",
+            "service_templates": "config/service_templates.json",
         }
 
     def observe(self, resource_id: str, reason: str = "Unspecified") -> str:

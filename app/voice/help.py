@@ -21,6 +21,7 @@ Modo:
 Los cambios se preparan en segundo plano y devuelven su ID.
 
 Sistema:
+/connect [servicio] - lista o conecta servicios OAuth (Google Calendar, Gmail, Drive, Outlook).
 /pixy o /p - habla con Pixy.
 /health - muestra el estado del sistema.
 /cancel o /stop - detiene los objetivos y el cambio de modelo en curso.
@@ -43,7 +44,7 @@ HELP_BUTTONS = [
         ] if _GCP_ENABLED else []),
     ],
     [{'label': 'Ver modo actual', 'value': '/mode ?'}, {'label': 'Modelos (N1-N5)', 'value': '/models'}],
-    [{'label': 'Mis Chats', 'value': '/c'}],
+    [{'label': 'Conexiones (/connect)', 'value': '/connect'}, {'label': 'Mis Chats', 'value': '/c'}],
 ]
 
 MODE_SELECTION_BUTTONS = [

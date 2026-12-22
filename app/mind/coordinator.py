@@ -660,8 +660,18 @@ class Coordinator:
                 return ReplyResult(True, 'Hay varias preguntas pendientes. Responde al mensaje de la propuesta que quieres resolver o usa su botón.')
             return ReplyResult(False)
         question = explicit or pending[0]
-        classification = ({'intent': 'answer'} if question['kind'] == 'provider'
-                          else self.classify_reply_intent(question, text))
+        if question['kind'] == 'provider':
+            norm_q = text.strip().casefold()
+            if norm_q in {'cancela', 'cancelar', 'abortar', 'olvídalo', 'olvidalo', 'salir'}:
+                classification = {'intent': 'reject', 'confidence': 1.0}
+            elif (norm_q in {'explica', 'explicame', 'explícame', 'por que', 'por qué', 'como', 'cómo', 'ayuda', 'help', '?'}
+                  or '?' in text
+                  or any(p in norm_q for p in ('qué opciones', 'que opciones', 'cuáles', 'cuales', 'no entiendo'))):
+                classification = {'intent': 'explain', 'confidence': 0.95}
+            else:
+                classification = {'intent': 'answer'}
+        else:
+            classification = self.classify_reply_intent(question, text)
         intent = classification.get('intent', 'unrelated')
         if not explicit and intent == 'unrelated':
             return ReplyResult(False)
@@ -688,14 +698,37 @@ class Coordinator:
                     or task.get('conversation_id') != conversation_id or time.time() >= task['deadline']):
                 self.conversations.stale(question['id'])
                 return ReplyResult(True, 'La selección de proveedor ya no está pendiente.')
-            provider = answer.strip().casefold()
-            if not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', provider):
-                return ReplyResult(True, 'Indica el identificador del proveedor que quieres utilizar.')
+            if intent == 'reject':
+                self.cancel(subject, source)
+                self.conversations.answered(question['id'], source)
+                return ReplyResult(True, 'Solicitud cancelada.', subject)
+            if intent == 'explain':
+                oauth = getattr(self.manager, 'oauth', None)
+                oauth_list = [f"{item['service_key']} ({item['label']}, estado: {item['status']})"
+                              for item in (oauth.status_snapshot() if oauth is not None else [])]
+                available = task.get('available_providers') or []
+                parts = [f"Necesito que elijas qué proveedor usar para: {task.get('request', '')[:160]}."]
+                if available:
+                    parts.append("Proveedores con skill instalada: " + ', '.join(available) + ".")
+                if oauth_list:
+                    parts.append("Conexiones OAuth disponibles (/connect): " + '; '.join(oauth_list) + ".")
+                parts.append("Responde con el proveedor (por ejemplo: google_calendar, microsoft_calendar u openweather) o 'cancela'.")
+                return ReplyResult(True, '\n'.join(parts), subject)
+            oauth = getattr(self.manager, 'oauth', None)
+            raw_answer = answer.strip()
+            resolved_oauth = oauth.resolve_alias(raw_answer) if oauth is not None and hasattr(oauth, 'resolve_alias') else None
+            if resolved_oauth:
+                provider = resolved_oauth
+            else:
+                slug = re.sub(r'[^a-z0-9_-]+', '_', raw_answer.casefold()).strip('_')
+                if not re.fullmatch(r'[a-z][a-z0-9_-]{0,63}', slug):
+                    return ReplyResult(True, 'Indica el proveedor que quieres utilizar (por ejemplo: google_calendar, microsoft_calendar u openweather).')
+                provider = slug
             intent = dict(task['routing_intent'], provider=provider, provider_source_text=answer)
             self.store.update(subject, state='ROUTING', routing_intent=intent, provider_choice=provider,
                               provider_authority={'source': source, 'question_id': question['id']})
             self.conversations.answered(question['id'], source)
-            return ReplyResult(True, 'Proveedor seleccionado para esta solicitud.', subject)
+            return ReplyResult(True, f'Proveedor seleccionado: {provider}.', subject)
         if kind == 'authorization':
             auth = self.manager.pixy.authorizations.get(subject)
             if not auth or auth['status'] != 'pending' or auth['plan_hash'] != question['revision']:
@@ -818,6 +851,45 @@ class Coordinator:
             reply = self.report_cognitive_issue(source, args, task=task)
         elif name == 'get_system_status':
             reply = json.dumps(self.manager.heart.check_integrity(), ensure_ascii=False)
+        elif name == 'connect_oauth':
+            oauth = getattr(self.manager, 'oauth', None)
+            if oauth is None:
+                return finish('El portal OAuth no está habilitado en este entorno.', 'rejected')
+            requested = args['service_key']
+            service_key = oauth.resolve_alias(requested) if hasattr(oauth, 'resolve_alias') else requested
+            if not service_key or not oauth.get_provider(service_key):
+                menu = oauth.format_connect_menu()
+                return finish(f"No encontré el servicio OAuth '{requested}'.\n\n{menu['text']}", 'rejected')
+            owner_id = str(getattr(getattr(self.manager, 'telegram', None), 'user_id', 'owner'))
+            turn_ctx = current_turn.get() or {}
+            chat_id = str(turn_ctx.get('chat_id') or owner_id)
+            session = oauth.start_session(service_key, owner_id, chat_id)
+            if not session['ready']:
+                reply = session['instructions']
+            else:
+                reply = (
+                    f"Abre este enlace de un solo uso (válido por 10 min) para conectar {session['label']}:\n"
+                    f"{session['url']}\n\n"
+                    "Inicia sesión en la pantalla oficial del proveedor; Voice guardará los tokens de forma privada y los renovará automáticamente."
+                )
+        elif name == 'inspect_capabilities':
+            senses = getattr(self.manager, 'senses', None)
+            snapshot = senses.listen('capabilities') if senses is not None else {}
+            oauth_items = snapshot.get('oauth_connections') or []
+            skills = snapshot.get('active_skills') or []
+            commands = snapshot.get('commands') or []
+            lines = ['Capacidades actuales observadas por Senses:']
+            if oauth_items:
+                lines.append('Conexiones OAuth:')
+                for item in oauth_items:
+                    lines.append(f"- {item['service_key']} ({item['label']}): {item['status']}")
+            if skills:
+                lines.append('Skills activas:')
+                for sk in skills:
+                    lines.append(f"- {sk['skill_id']} (cap={sk.get('capability')}, prov={sk.get('provider')})")
+            if commands:
+                lines.append('Comandos disponibles: ' + ', '.join(commands))
+            reply = '\n'.join(lines)
         else:
             target = self.store.get(args['task_id'])
             if not target or target.get('conversation_id') != sid or target.get('kind') == 'turn':
@@ -2797,7 +2869,14 @@ class Coordinator:
                     self.store.update(tid, expected={'READY'}, state='WAITING_SECRET',
                                       secret_request_id=request['request_id'])
                     oauth = getattr(self.manager, 'oauth', None)
-                    oauth_key, _ = oauth.provider_for_env_key(key) if oauth is not None else (None, None)
+                    if oauth is not None and hasattr(oauth, 'match_service'):
+                        oauth_key, _ = oauth.match_service(
+                            env_key=key, service_id=ref['service_id'], url=operation.get('url')
+                        )
+                    elif oauth is not None:
+                        oauth_key, _ = oauth.provider_for_env_key(key)
+                    else:
+                        oauth_key = None
                     if oauth_key:
                         session = oauth.start_session(
                             oauth_key, owner, owner, secret_request_id=request['request_id']
