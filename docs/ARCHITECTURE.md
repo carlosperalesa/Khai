@@ -1,5 +1,16 @@
 # Manual Técnico y Arquitectura de Khai
 
+## Evolución a Córtex Agéntico Fluido (5 Pilares) — 22 de diciembre de 2026 (en implementación)
+
+Arquitectura objetivo aprobada: **Núcleo Zero-Trust + Córtex Agéntico Fluido**. Se preservan intactos los invariantes duros (workers `--network none`, secretos/red/OAuth exclusivos en `Voice`, revisión AST+LLM de `Pixy` y `Journal` transaccional en SQLite) y se amplía la autonomía de razonamiento del LLM en 5 pilares:
+
+1. **Identidad versionada y Gobernanza Root de Pixy:** `data/mind/identity.yaml` usa la etiqueta canónica `<pixy>` (en lugar de `<PIXy>`). `<CORE_RULES>` queda bloqueado frente a cambios desde Pixy; `<PERSONALITY>`, `<pixy>` y `<LEARNING>` admiten actualización atómica con historial `identity_revisions` y rollback vía aprobación `y/n` de Pixy. Tanto Khai como Pixy operan sin emojis. `Pixy.direct_response()` incorpora `<pixy>` en su propia voz.
+2. **Memoria curada transparente (`USER.md` + `MEMORY.md` + FTS5):** `app/mind/curated_memory.py` mantiene `data/mind/USER.md` y `data/mind/MEMORY.md` con respaldo transaccional `memory_revisions`, rollback, presupuesto acotado de contexto, sincronización bidireccional con `user_profile` y consulta unificada `search_memory` sobre `episode_notes_fts`.
+3. **Bucle acotado de razonamiento en `Mind`:** hasta 4 pasos de solo lectura (`inspect_capabilities`, `search_memory`, `get_recent_tasks`, `get_task_status`, `inspect_senses`) antes de responder o emitir una herramienta de acción (`start_task`, `connect_oauth`, `revise_task`, `report_issue`, etc.).
+4. **Diagnóstico LLM-First en `Heart`:** investigación activa acotada sobre `Senses`/`CoreEyes` (`inspect_task`, `inspect_journal`, `inspect_logs`, `inspect_skill`, `inspect_capabilities`) tras las guardas deterministas inmutables, incluyendo detección de `owner_review_loop`, manteniendo fallback determinista si el LLM falla.
+5. **Anti-bucle `owner_feedback`, prioridad de `/p` y `connect_oauth`:** todo mensaje `/p` se despacha siempre a Pixy antes de evaluar `WAITING_FEEDBACK`/`owner_feedback`; las peticiones de conexión OAuth y preferencias globales no quedan secuestradas por `revise_task` sobre tareas `UNVERIFIED`; `Coordinator` detiene la auto-extensión de presupuesto tras ≥ 2 `owner_reviews` consecutivos con el mismo conjunto de `services`.
+6. **Modularización de `Coordinator` (`app/mind/coordination/`):** `app/mind/coordinator.py` queda como fachada compacta (~370 líneas) que compone `presentation.py`, `conversation_mixin.py`, `replies_mixin.py`, `recipes_mixin.py` y `state_machine_mixin.py`.
+
 ## Reparación y reinicio selectivo — 4 de noviembre de 2026
 
 - **Estado operativo vigente:** correcciones desplegadas con migraciones y datos conservados. La purga fue bloqueada por revisión automática; el propietario eligió ejecución manual posterior. El [procedimiento manual](HISTORY_RESET_MANUAL.md) distingue reconstrucción de bases, borrado de respaldos y restos de Docker fuera de su alcance. High no estuvo disponible por capacidad Spot; no se acredita aceptación integral de creación y recuperación con el proveedor actual.

@@ -48,8 +48,10 @@ class ModuleManager:
         self.pixy_control = self.control.ports.pixy
         self.heart_control = self.control.ports.heart
         self.hand_control = self.control.ports.hand
-        self.identity = Identity(self.data_dir/'mind'/'identity.yaml',self.data_dir/'memory'/'agent.md')
+        self.identity = Identity(self.data_dir/'mind'/'identity.yaml', self.data_dir/'memory'/'agent.md',
+                                 db_path=self.control_db)
         self.memory = MemoryEngine(str(self.data_dir/'mind'),self.control_db,self.identity)
+        self.curated_memory = self.memory.curated
         self.state = StateManager(str(self.data_dir),self.control_db)
         self.audit_db = self.control_db
         # Compatibility handle for code outside the composition root. Organs receive scoped ports.
@@ -72,7 +74,27 @@ class ModuleManager:
         provider.transitions = self.model_transitions
         self.brain = Brain(provider, controller=self.model_controller)
         self.llm = self.brain
-        self.mind = Mind(self.brain, self.memory, capabilities_provider=lambda: self._domain_snapshot('capabilities'))
+        self.mind = Mind(
+            self.brain,
+            self.memory,
+            capabilities_provider=lambda: self._domain_snapshot('capabilities'),
+            senses_provider=lambda res: self.senses.listen(res) if hasattr(self, 'senses') else None,
+            tasks_provider=lambda limit=5: (
+                [
+                    {
+                        'id': t.get('id'),
+                        'state': t.get('state'),
+                        'request': str(t.get('request') or '')[:300],
+                        'services': t.get('services'),
+                        'error': t.get('error'),
+                        'goal_revision': t.get('goal_revision'),
+                    }
+                    for t in self.coordinator.store.all()[-limit:]
+                ]
+                if hasattr(self, 'coordinator') and self.coordinator
+                else []
+            ),
+        )
         self.pixy = PixyMind(self)
         self.rules = Rules(self.control_db)
         service_registry = ServiceRegistry(self.control_db)

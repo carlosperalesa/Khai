@@ -23,17 +23,24 @@ class RequirementsPlanner:
     def __init__(self, llm):
         self.llm = llm
 
-    def questions(self, request, input_schema=None):
+    def questions(self, request, input_schema=None, user_context=None):
         template = {"questions": []}
+        ctx_block = (
+            '\nContexto conocido del usuario (NO vuelvas a preguntar datos que ya estén aquí, '
+            'ej. si timezone es America/Santiago y pide Santiago, ya sabes que es Santiago de Chile): '
+            + json.dumps(user_context, ensure_ascii=False)
+            if user_context else ''
+        )
         prompt = (
             'Antes de crear o ejecutar una herramienta, identifica solo datos que falten '
             'para satisfacer el objetivo. No inventes valores ni hagas preguntas de permisos. '
             'Devuelve JSON siguiendo esta plantilla:\n'
             + json.dumps(template, ensure_ascii=False) + '\n'
-            'Si la petición ya es completa, devuelve {"questions": []}. Máximo cuatro '
+            'Si la petición ya es completa o se resuelve con el contexto conocido del usuario, devuelve {"questions": []}. Máximo cuatro '
             'preguntas breves. Campos obligatorios de la skill: '
             + json.dumps(input_schema or {}, ensure_ascii=False)
-            + '. Objetivo: ' + request
+            + ctx_block
+            + '\nObjetivo: ' + request
         )
         raw = self.llm.generate_content(prompt, response_format={'type': 'json_object'})
         result = json.loads(raw) if isinstance(raw, str) else raw
@@ -41,19 +48,24 @@ class RequirementsPlanner:
             return []
         return _questions(result.get('questions', []))
 
-    def resolve(self, request, questions, answer, previous=None):
+    def resolve(self, request, questions, answer, previous=None, user_context=None):
         template = {
             "purpose": "Objetivo completo actualizado con la respuesta del propietario",
             "required_output": ["Resultado observable esperado"],
             "params": {},
             "missing_questions": []
         }
+        ctx_block = (
+            '\nContexto conocido del usuario: ' + json.dumps(user_context, ensure_ascii=False)
+            if user_context else ''
+        )
         prompt = (
             'Integra la respuesta del propietario con el objetivo sin añadir requisitos '
             'que no haya pedido. Conserva los requisitos de la revisión anterior '
-            'salvo que el propietario los cambie explícitamente. Devuelve JSON siguiendo esta plantilla:\n'
+            'salvo que el propietario los cambie explícitamente. No vuelvas a preguntar datos '
+            'ya presentes en el contexto conocido del usuario. Devuelve JSON siguiendo esta plantilla:\n'
             + json.dumps(template, ensure_ascii=False) + '\n'
-            'Objetivo: ' + request + '\nPreguntas: '
+            'Objetivo: ' + request + ctx_block + '\nPreguntas: '
             + json.dumps(questions, ensure_ascii=False) + '\nRevisión anterior: '
             + json.dumps(previous or {}, ensure_ascii=False) + '\nRespuesta: ' + answer
         )

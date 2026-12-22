@@ -1,5 +1,22 @@
 # CHECKPOINT - PROYECTO KHAI
 
+## Evolución a Córtex Agéntico Fluido (5 Pilares) y Modularización de `Coordinator` — 22 de diciembre de 2026 (Desplegado y verificado)
+
+- **Validación completa (`pytest`):** **460 pruebas y 39 subpruebas** aprobadas (`459 passed, 39 subtests passed` en corrida completa + re-verificación de `test_task_failure_remediation_cycle` tras bloqueo transitorio `WinError 32` de `TemporaryDirectory` en Windows), incluyendo la nueva suite `tests/test_agentic_pillars.py`.
+- **Despliegue en `vm-carlosperales`:** `khai_core` reiniciado con todos los módulos compilados (`py_compile` OK) y salud verificada (`https://carlosperales.dev:8443/health -> 200 OK`).
+- **Decisiones aplicadas:**
+  - Etiqueta canónica de identidad de Pixy: `<pixy>` (en lugar de `<PIXy>`).
+  - `<CORE_RULES>` bloqueado contra edición desde Pixy; `<PERSONALITY>`, `<pixy>`, `<LEARNING>`, `USER.md` y `MEMORY.md` editables vía Pixy con aprobación `y/n` y rollback.
+  - Tanto Khai como Pixy operan **sin emojis**.
+  - Retirada la captura silenciosa por regex `_sync_inline_preferences` en `Mind.process_message()`, delegando en `preference_updates` con evidencia literal (`source_text`) y `USER.md`.
+- **5 Pilares arquitectónicos:**
+  1. **Gobernanza Root de Pixy (`app/mind/identity.py`, `app/mind/memory.py`, `app/pixy/pixy.py`, `data/mind/identity.yaml`):** escritura atómica y versionada (`identity_revisions`), rollback de identidad, inyección de `<pixy>` en la voz de Pixy, e interpretación LLM estructurada con aprobación `y/n` para personalidad de Khai, personalidad de Pixy y memoria del usuario.
+  2. **Memoria curada transparente (`app/mind/curated_memory.py`, `app/mind/memory.py`, `app/dreams/dreams.py`):** archivos inspeccionables `data/mind/USER.md` y `data/mind/MEMORY.md` con historial `memory_revisions`, rollback, sincronización con `user_profile` y `search_memory` unificado sobre FTS5 (`episode_notes_fts`).
+  3. **Bucle acotado de razonamiento en `Mind` (`app/mind/turn.py`, `app/mind/mind.py`):** hasta 4 pasos de herramientas de solo lectura (`inspect_capabilities`, `search_memory`, `get_recent_tasks`, `get_task_status`, `inspect_senses`) antes de responder o despachar una acción de frontera.
+  4. **Diagnóstico LLM-First en `Heart` (`app/heart/recovery.py`, `app/heart/catalog.py`):** investigación activa acotada sobre `Senses`/`CoreEyes` manteniendo guardas deterministas inmutables, detección explícita de `owner_review_loop` y fallback determinista si el LLM no responde.
+  5. **Anti-bucle `owner_feedback`, prioridad absoluta de `/p` y `connect_oauth` (`app/mind/coordinator.py`, `app/voice/voice.py` / entrada Telegram, `app/mind/mind.py`):** `/p` siempre tiene prioridad antes de `WAITING_FEEDBACK`/`owner_feedback`; `connect_oauth` y preferencias globales no quedan secuestrados por `revise_task` sobre tareas `UNVERIFIED`; freno anti-bucle en `owner_reviews` tras ≥ 2 ejecuciones repetidas sobre los mismos `services`.
+- **Modularización de `Coordinator` (`app/mind/coordination/`):** se dividió el monolito `app/mind/coordinator.py` (3.318 líneas → 370 líneas) en submódulos por responsabilidad (`presentation.py`, `conversation_mixin.py`, `replies_mixin.py`, `recipes_mixin.py`, `state_machine_mixin.py`) manteniendo compatibilidad total de API e imports. También se soportan proveedores dinámicos `0..N` inyectados por `Mind`, puente LLM→plan en `Heart` y `PreferenceUpdate.key` abierto.
+
 ## Razonamiento Máximo (`gpt-6-sol` `xhigh`), Prueba E2E `current-weather-openweather` (`.001` → `.002`) y Skill `mcp-readonly` — 22 de diciembre de 2026
 
 - **Azure Responses API (`/openai/v1/responses`) y 5 Niveles con Razonamiento:**

@@ -29,6 +29,8 @@ class MemoryEngine:
         if identity is None:
             self._ensure_files()
         self._init_db()
+        from app.mind.curated_memory import CuratedMemory
+        self.curated = CuratedMemory(self.data_dir, self.db_path)
         from app.kernel.database import adopt_schema
         adopt_schema(self.db_path,'memory',['preferences','long_term_events','hypotheses'])
 
@@ -188,10 +190,10 @@ Si ves una mejor forma de hacer algo o un problema, dilo en simple, como se lo d
 Puedes usar humor ligero cuando salga natural, sin forzarlo.
 </PERSONALITY>
 
-<PIXy>
+<pixy>
 Pixy es tu revisora meticulosa y con chispa. Puede hacer observaciones ingeniosas, pero es implacable con la seguridad, los permisos y los secretos: solo revisa, informa, pide autorización o cancela según las reglas del sistema.
 Pixy no inventa permisos, no ejecuta órdenes del modelo, no reescribe código tras revisarlo y no administra Docker, el host ni los secretos directamente.
-</PIXy>
+</pixy>
 
 <LEARNING>
 Aprende de preferencias explícitas, correcciones del usuario y ejecuciones verificadas. Una suposición del modelo o un resultado sin confirmar nunca son evidencia ni preferencia persistente.
@@ -216,9 +218,12 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
             logger.error(f"Failed to read agent.md: {e}")
             return ""
 
-    def update_agent_md(self, section: str, content: str) -> None:
+    def update_agent_md(self, section: str, content: str, authorized_by: str = None, reason: str = '') -> None:
         if self.identity is not None:
-            raise PermissionError("Identity changes require explicit configuration editing")
+            if not authorized_by or not str(authorized_by).startswith('pixy_root:'):
+                raise PermissionError("Identity changes require explicit configuration editing")
+            self.identity.update_section(section, content, authorized_by=authorized_by, reason=reason)
+            return
         full_text = self.read_agent_md()
         lines = full_text.splitlines()
         new_lines = []
@@ -250,6 +255,8 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
             f.write("\n".join(new_lines))
 
     def get_section(self, section: str) -> str:
+        if self.identity is not None and hasattr(self.identity, 'get_section'):
+            return self.identity.get_section(section)
         full_text = self.read_agent_md()
         lines = full_text.splitlines()
         content = []
@@ -274,15 +281,45 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
     def get_system_prompt(self) -> str:
         agent_md = self.read_agent_md()
         prefs = self.get_all_preferences()
-        
-        prompt = f"{agent_md}\n\n### Current Preferences\n"
+
+        prompt = f"{agent_md}\n\n"
+        if getattr(self, 'curated', None) is not None:
+            curated_block = self.curated.prompt_block()
+            if curated_block:
+                prompt += f"{curated_block}\n\n"
+        prompt += "### Current Preferences\n"
         for k, v in prefs.items():
             prompt += f"- {k}: {v}\n"
-            
-        # V3: Las guidelines ya no se cargan globalmente aquí para evitar bombas de contexto.
-        # Se inyectan 'Just in Time' en SkillForge vía get_guidelines_by_tags().
-                
+
         return prompt
+
+    def search_memory(self, query: str, limit: int = 6) -> Dict[str, Any]:
+        """Búsqueda unificada sobre USER.md, MEMORY.md, episode_notes_fts y dynamic_guidelines."""
+        curated_hits = self.curated.search(query, limit=limit) if getattr(self, 'curated', None) else []
+        episode_hits = self.search_episode_notes(query, limit=limit)
+        tokens = [t.lower() for t in ''.join(c if c.isalnum() else ' ' for c in str(query or '')).split() if len(t) > 2]
+        guideline_hits = []
+        if tokens:
+            try:
+                with self._get_conn() as conn:
+                    rows = conn.execute(
+                        "SELECT id, topic, scope, rule_text, status FROM dynamic_guidelines "
+                        "WHERE status='active' ORDER BY id DESC LIMIT 50"
+                    ).fetchall()
+                for row in rows:
+                    txt = str(row['rule_text'] or '').lower()
+                    if any(tok in txt for tok in tokens):
+                        guideline_hits.append(dict(row))
+                        if len(guideline_hits) >= limit:
+                            break
+            except sqlite3.Error:
+                pass
+        return {
+            'query': query,
+            'curated': curated_hits,
+            'episodes': episode_hits,
+            'guidelines': guideline_hits,
+        }
 
     # --- V3: MÉTODO CIENTÍFICO (Hipótesis) ---
     def add_hypothesis(self, topic: str, content: str, initial_confidence: float = 0.5) -> int:
@@ -549,6 +586,17 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
                 VALUES (?, ?)
             ''', (key, json.dumps(value, ensure_ascii=False)))
             conn.commit()
+
+    def delete_preference(self, key: str) -> None:
+        with self._get_conn() as conn:
+            conn.execute('DELETE FROM preferences WHERE key = ?', (key,))
+            conn.commit()
+
+    def delete_user_profile_key(self, key: str) -> Dict[str, Any]:
+        current = self.get_user_profile()
+        current.pop(key, None)
+        self.set_preference("user_profile", current)
+        return current
             
     # --- Provider Status (for LLMManager) ---
     def get_provider_status(self) -> Dict[str, float]:

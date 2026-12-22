@@ -2,6 +2,8 @@
 
 ## Estado operativo vigente — 22 de diciembre de 2026
 
+> **Desplegado y verificado (22 de diciembre de 2026):** Evolución a *Núcleo Zero-Trust + Córtex Agéntico Fluido* en 5 pilares + modularización de `Coordinator` (`app/mind/coordination/`): (1) Gobernanza Root de Pixy con edición versionada y rollback de `<PERSONALITY>`, `<pixy>`, `<LEARNING>`, `USER.md` y `MEMORY.md` (`<CORE_RULES>` bloqueado; ambos sin emojis); (2) memoria curada `USER.md` / `MEMORY.md` + búsqueda FTS5; (3) bucle acotado de razonamiento con herramientas de solo lectura y proveedores dinámicos `0..N` en `Mind`; (4) diagnóstico LLM-first con puente LLM→plan y detección de `owner_review_loop` en `Heart`; y (5) prioridad absoluta de `/p`, enrutamiento directo de `connect_oauth` y freno anti-bucle en `owner_reviews`.
+
 KHAI opera en **Azure (`vm-carlosperales`, `Standard_B2ats_v2` Free Tier, `chilecentral`)** con inferencia multi-modelo vía **`/models`** (costo \$0 de bolsillo: Google AI Studio Free Tier + Azure OpenAI `khai-students-luna-0515` cubierto por créditos **Azure for Students**). Los perfiles GCP Spot (`low`/`mid`/`high`) permanecen deshabilitados (`KHAI_GCP_PROFILES_ENABLED=false`) tras la eliminación de discos de noviembre.
 
 - **Certificado TLS (`carlosperales.dev`):** renovado hasta el **22 de marzo de 2027** con hook automático de despliegue (`/etc/letsencrypt/renewal-hooks/deploy/khai-cert-sync.sh`).

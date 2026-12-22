@@ -11,6 +11,7 @@ class StartArguments(Arguments):
     goal: str = Field(min_length=3, max_length=8000)
     capability: str | None = Field(default=None, pattern=r'^[a-z][a-z0-9_-]{0,63}$')
     provider: str | None = Field(default=None, pattern=r'^[a-z][a-z0-9_-]{0,63}$')
+    providers: list[str] = Field(default_factory=list)
     provider_source_text: str | None = Field(default=None, max_length=1000)
     creation_requested: bool = False
 
@@ -104,15 +105,72 @@ class InspectCapabilitiesCall(Arguments):
     arguments: Arguments
 
 
+class SearchMemoryArguments(Arguments):
+    query: str = Field(min_length=2, max_length=500)
+    limit: int = Field(default=6, ge=1, le=12)
+
+
+class SearchMemoryCall(Arguments):
+    name: Literal['search_memory']
+    arguments: SearchMemoryArguments
+
+
+class RecentTasksArguments(Arguments):
+    limit: int = Field(default=5, ge=1, le=15)
+
+
+class GetRecentTasksCall(Arguments):
+    name: Literal['get_recent_tasks']
+    arguments: RecentTasksArguments
+
+
+class InspectSensesArguments(Arguments):
+    resource: str = Field(pattern=r'^[a-z][a-z0-9_]{0,63}$')
+
+
+class InspectSensesCall(Arguments):
+    name: Literal['inspect_senses']
+    arguments: InspectSensesArguments
+
+
+class SelectProviderArguments(TargetArguments):
+    provider: str = Field(pattern=r'^[a-z][a-z0-9_-]{0,63}$')
+
+
+class SelectProviderCall(Arguments):
+    name: Literal['select_provider']
+    arguments: SelectProviderArguments
+
+
+class ResolveScopeArguments(TargetArguments):
+    answer: str = Field(min_length=1, max_length=8000)
+
+
+class ResolveScopeCall(Arguments):
+    name: Literal['resolve_scope']
+    arguments: ResolveScopeArguments
+
+
+class RecoverTaskArguments(TargetArguments):
+    reason: str = Field(min_length=3, max_length=4000)
+
+
+class RecoverTaskCall(Arguments):
+    name: Literal['recover_task']
+    arguments: RecoverTaskArguments
+
+
 ToolCall = Annotated[Union[StartCall, ReviseCall, StatusCall, CancelCall, AnswerCall, HealthCall,
                            DefaultProviderCall, SetPreferenceCall, ReportIssueCall,
-                           ConnectOAuthCall, InspectCapabilitiesCall],
+                           ConnectOAuthCall, InspectCapabilitiesCall,
+                           SearchMemoryCall, GetRecentTasksCall, InspectSensesCall,
+                           SelectProviderCall, ResolveScopeCall, RecoverTaskCall],
                      Field(discriminator='name')]
 
 
 class PreferenceUpdate(Arguments):
-    key: Literal['name', 'city', 'country', 'units', 'language', 'sign', 'timezone']
-    value: str = Field(min_length=1, max_length=200)
+    key: str = Field(min_length=1, max_length=64, pattern=r'^[a-z][a-z0-9_-]{0,63}$')
+    value: str = Field(min_length=1, max_length=500)
     source_text: str = Field(min_length=3, max_length=1000)
 
 
@@ -133,8 +191,19 @@ class AssistantTurn(Arguments):
         call = self.tool_calls[0]
         args = call.arguments.model_dump()
         if call.name == 'start_task':
+            providers_list = []
+            for p in (args.get('providers') or []):
+                cleaned = str(p or '').strip().lower()
+                if cleaned and cleaned not in providers_list:
+                    providers_list.append(cleaned)
+            single = args.get('provider')
+            if single and single not in providers_list:
+                providers_list.insert(0, single)
+            effective_single = providers_list[0] if len(providers_list) == 1 else None
             return {'action': 'ACTION_REQUIRED', 'extracted_goal': args['goal'], 'reply': self.reply,
-                    'capability': args.get('capability'), 'provider': args.get('provider'),
+                    'capability': args.get('capability'),
+                    'provider': effective_single,
+                    'providers': providers_list,
                     'provider_source_text': args.get('provider_source_text'),
                     'creation_requested': args.get('creation_requested', False),
                     'tool_call': call.model_dump()}

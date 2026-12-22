@@ -227,11 +227,10 @@ class PixyMind:
         """Permite gestionar reglas y descriptores de servicio conversando con Pixy."""
         lower = request.lower().strip()
 
-        # Root Governance: Personalidad (agent.md) y Reglas Dinámicas
+        # Root Governance fast-path only for explicit "personalidad: <texto>" / "cambiar personalidad a: <texto>"
         pers_patterns = [
-            r'^(?:cambia(?:r)?\s+(?:tu\s+)?personalidad(?:\s+a|\s+por)?\s*[:\-]?\s*)(.+)$',
+            r'^(?:cambia(?:r)?|modifica(?:r)?)\s+(?:la\s+)?personalidad(?:\s+de\s+khai)?\s*(?:a|por)?\s*[:\-]\s*(.+)$',
             r'^personalidad\s*[:\-]\s*(.+)$',
-            r'^(?:modifica(?:r)?\s+(?:tu\s+)?personalidad(?:\s+a|\s+por)?\s*[:\-]?\s*)(.+)$'
         ]
         for pat in pers_patterns:
             m = re.search(pat, request, re.IGNORECASE | re.DOTALL)
@@ -498,18 +497,65 @@ class PixyMind:
                 self.clear_pending_root_proposal()
                 if not approve:
                     return "Modificación Root cancelada por el usuario."
+                auth_tag = f"pixy_root:{source}"
                 p_type = pending_record.get('type')
+                memory = getattr(self.manager, 'memory', None)
+                identity = getattr(self.manager, 'identity', None) or getattr(memory, 'identity', None)
+                curated = getattr(memory, 'curated', None)
                 if p_type == 'personality':
                     sec = pending_record.get('section', 'PERSONALITY')
                     cnt = pending_record.get('content', '')
-                    if hasattr(self.manager, 'memory') and hasattr(self.manager.memory, 'update_agent_md'):
-                        self.manager.memory.update_agent_md(sec, cnt)
-                    return f"Modificación Root aprobada y guardada. La personalidad de Khai ({sec}) ha sido actualizada en agent.md."
+                    if memory and hasattr(memory, 'update_agent_md'):
+                        memory.update_agent_md(sec, cnt, authorized_by=auth_tag, reason='pixy_root_approved')
+                    elif identity and hasattr(identity, 'update_section'):
+                        identity.update_section(sec, cnt, authorized_by=auth_tag, reason='pixy_root_approved')
+                    label = '<pixy>' if sec.strip().upper() == 'PIXY' else f'<{sec}>'
+                    return f"Modificación Root aprobada y guardada. La sección {label} ha sido actualizada (con respaldo para rollback)."
+                elif p_type == 'rollback_identity':
+                    sec = pending_record.get('section')
+                    if identity is None or not hasattr(identity, 'rollback_section'):
+                        return "No hay historial de revisiones de identidad disponible para revertir."
+                    restored = identity.rollback_section(section=sec, authorized_by=auth_tag)
+                    return f"Identidad revertida: sección <{restored['section']}> restaurada (revisión {restored['reverted_revision_id']})."
+                elif p_type == 'memory_edit':
+                    doc = pending_record.get('doc_name', 'USER')
+                    mode = pending_record.get('mode', 'append')
+                    cnt = pending_record.get('content', '')
+                    if curated is None:
+                        return "La memoria curada (USER.md / MEMORY.md) no está disponible."
+                    if mode == 'replace':
+                        res = curated.update(doc, cnt, authorized_by=auth_tag, reason='pixy_root_edit')
+                    else:
+                        res = curated.append_bullet(doc, cnt, authorized_by=auth_tag, reason='pixy_root_append')
+                    profile_updates = pending_record.get('profile_updates') or {}
+                    if profile_updates and memory and hasattr(memory, 'set_user_profile'):
+                        memory.set_user_profile(**profile_updates)
+                    return f"Memoria actualizada en {res['filename']} (con respaldo para rollback)."
+                elif p_type == 'memory_forget':
+                    doc = pending_record.get('doc_name', 'USER')
+                    needle = pending_record.get('target_text', '')
+                    profile_keys = pending_record.get('profile_keys') or []
+                    removed_lines = []
+                    if curated is not None and needle:
+                        res = curated.remove_matching(doc, needle, authorized_by=auth_tag, reason='pixy_root_forget')
+                        removed_lines = res.get('removed') or []
+                    if profile_keys and memory and hasattr(memory, 'delete_user_profile_key'):
+                        for pkey in profile_keys:
+                            memory.delete_user_profile_key(pkey)
+                    if removed_lines or profile_keys:
+                        return f"Listo, olvidé {len(removed_lines)} línea(s) en {doc}.md" + (f" y claves de perfil {profile_keys}." if profile_keys else ".")
+                    return f"No encontré coincidencias exactas para '{needle}' en {doc}.md."
+                elif p_type == 'rollback_memory':
+                    doc = pending_record.get('doc_name')
+                    if curated is None:
+                        return "La memoria curada no está disponible."
+                    restored = curated.rollback(doc_name=doc, authorized_by=auth_tag)
+                    return f"Memoria revertida: {restored['filename']} restaurado (revisión {restored['reverted_revision_id']})."
                 elif p_type == 'guideline':
                     cnt = pending_record.get('content', '')
                     topic = pending_record.get('topic', 'behavior')
-                    if hasattr(self.manager, 'memory') and hasattr(self.manager.memory, 'add_guideline'):
-                        self.manager.memory.add_guideline(topic, 'global', cnt)
+                    if memory and hasattr(memory, 'add_guideline'):
+                        memory.add_guideline(topic, 'global', cnt)
                     return f"Directiva Root aprobada y registrada en dynamic_guidelines: «{cnt}»"
 
             if kind == 'authorization':
@@ -593,34 +639,69 @@ class PixyMind:
                 return ('La solicitud anterior está en ' + subject['state'] + '. '
                         + str(subject.get('error') or 'Heart está revisando la evidencia del incidente.'))
             return 'No encuentro una incidencia vinculada a esta conversación. Indica la solicitud que quieres revisar.'
-        if any(term in lowered for term in (
-                'diagn', 'estado', 'error', 'log', 'salud', 'health', 'status',
-                'informe', 'report', 'recuper', 'fallo', 'falló', 'tarea', 'task', 'repar', 'solucion', 'arregl', 'heart',
-                'revisa', 'corrig', 'amplía', 'amplia', 'búsqueda más amplia')):
+        _identity_or_memory_words = (
+            'personalidad', 'identidad', 'memoria', 'olvida', 'recuerda',
+            'sabes de m', 'user.md', 'memory.md', 'rollback', 'revierte',
+        )
+        if not any(w in lowered for w in _identity_or_memory_words) and (
+            lowered in {'diagnóstico', 'diagnostico', 'status', 'health', 'salud', 'estado'}
+            or bool(re.search(r'\b(?:cycle_|task_|run_|auth_|order_|case-)[a-zA-Z0-9_-]+\b', request))
+            or any(term in lowered for term in (
+                'diagn', 'informe', 'report', 'salud', 'health', 'status',
+                'repar', 'solucion', 'arregl', 'heart', 'fallo', 'falló', 'error',
+            ))
+        ):
             return self.diagnose(request, source=source)
 
         context_tuple = self._recent_context_summary()
         tasks_summary, cases_summary, rules_summary, services_summary = context_tuple[:4]
         oauth_summary = context_tuple[4] if len(context_tuple) > 4 else "Portal OAuth no disponible."
-        template = {"action": "REPLY", "target_id": None, "reply": "respuesta breve al propietario"}
+        memory = getattr(self.manager, 'memory', None)
+        pixy_persona = ''
+        if memory and hasattr(memory, 'get_section'):
+            try:
+                pixy_persona = memory.get_section('pixy') or ''
+            except Exception:
+                pixy_persona = ''
+        persona_block = f"\nEstilo y personalidad activa de Pixy (<pixy>):\n{pixy_persona}\n" if pixy_persona else ''
+        template = {
+            "action": "REPLY",
+            "repair": False,
+            "target_id": None,
+            "content": None,
+            "doc_name": None,
+            "section": None,
+            "reply": "respuesta breve al propietario",
+        }
 
         try:
             raw = self.llm.generate_content(
-                'Eres Pixy, supervisora técnica de Khai. Respondes directamente al propietario en máximo 3 o 4 líneas. '
-                'PROHIBIDO EL USO DE EMOTICONES O EMOJIS. No inventes fallos ni accesos inexistentes. '
-                'Pixy no remedia ni modifica tareas directamente; Heart es el encargado del diagnóstico médico y la remediación del sistema. '
+                'Eres Pixy, supervisora técnica y gobernadora Root de Khai. Respondes directamente al propietario en máximo 4 o 5 líneas. '
+                'PROHIBIDO EL USO DE EMOTICONES O EMOJIS (regla estricta para Pixy y Khai). No inventes fallos ni accesos inexistentes. '
+                + persona_block +
+                'Pixy no remedia ni modifica tareas directamente; Heart diagnostica y remedia incidentes. '
+                'Pero Pixy SÍ puede proponer (siempre con confirmación y/n del propietario) cambios a <PERSONALITY> (Khai), <pixy> (Pixy), <LEARNING>, '
+                'USER.md y MEMORY.md, además de revertir revisiones anteriores. <CORE_RULES> está bloqueado por seguridad y NO es editable.\n'
                 'Analiza el mensaje del propietario y devuelve un JSON siguiendo esta plantilla:\n'
                 + json.dumps(template, ensure_ascii=False) + '\n'
-                '- "action": "DIAGNOSE" si pide diagnosticar, revisar qué falló o reparar un incidente con Heart; '
-                '"CONNECT_OAUTH" si pide el enlace o conectar un servicio OAuth disponible en la lista de abajo; '
-                '"APPROVE_RULE" o "ROLLBACK_RULE" si pide aprobar o revertir una regla; '
-                '"APPROVE_SERVICE" o "DENY_SERVICE" si pide aprobar o rechazar un servicio propuesto; '
-                '"REPLY" para explicar, aclarar una duda o conversar.\n'
-                '- "target_id": ID (o prefijo) de la regla, servicio o service_key OAuth (ej. google_calendar, microsoft_calendar); '
-                'usa null si se refiere al más reciente o no lo especifica. El propietario nunca debe copiar IDs.\n'
-                '- "reply": tu respuesta concisa y directa al propietario (obligatoria si action es "REPLY").\n'
+                '- "action":\n'
+                '  - "DIAGNOSE": diagnosticar, revisar qué falló o reparar un incidente/bucle con Heart. Pon "repair": true si el usuario pide arreglarlo, hacerlo funcionar, crear lo que falta o solucionarlo; pon "repair": false si solo pide explicación o informe.\n'
+                '  - "CONNECT_OAUTH": entregar enlace o conectar un servicio OAuth disponible.\n'
+                '  - "APPROVE_RULE" / "ROLLBACK_RULE": aprobar o revertir una regla.\n'
+                '  - "APPROVE_SERVICE" / "DENY_SERVICE": aprobar o rechazar un servicio propuesto.\n'
+                '  - "SHOW_IDENTITY": mostrar la personalidad actual de Khai (<PERSONALITY>) y de Pixy (<pixy>).\n'
+                '  - "PROPOSE_KHAI_PERSONALITY": proponer nueva redacción completa de <PERSONALITY> de Khai en "content".\n'
+                '  - "PROPOSE_PIXY_PERSONALITY": proponer nueva redacción completa de <pixy> (personalidad propia de Pixy) en "content".\n'
+                '  - "ROLLBACK_IDENTITY": proponer revertir la última edición de identidad ("section": "PERSONALITY", "pixy", "LEARNING" o null).\n'
+                '  - "SHOW_USER_MEMORY": mostrar qué sabe Khai del usuario (USER.md, MEMORY.md y user_profile).\n'
+                '  - "PROPOSE_USER_MEMORY_EDIT": proponer agregar/guardar un dato en USER.md o MEMORY.md ("doc_name": "USER" o "MEMORY", "content": texto de la viñeta).\n'
+                '  - "PROPOSE_USER_MEMORY_FORGET": proponer olvidar un dato de USER.md o MEMORY.md ("doc_name": "USER" o "MEMORY", "target_id": texto/clave a olvidar).\n'
+                '  - "ROLLBACK_USER_MEMORY": proponer revertir el último cambio en USER.md o MEMORY.md ("doc_name": "USER", "MEMORY" o null).\n'
+                '  - "REPLY": explicar, aclarar o conversar.\n'
+                '- "target_id": ID/prefijo de regla, servicio, service_key OAuth o texto a olvidar.\n'
+                '- "reply": respuesta concisa y directa al propietario.\n'
                 'Nunca solicites contraseñas ni tokens en REPLY. Sí puedes informar que existen conexiones OAuth seguras mediante `/connect <servicio>`.\n'
-                'Nunca pidas confirmaciones como "apruebas: y/n" en "reply" a menos que Heart haya emitido una propuesta activa.\n\n'
+                'Nunca pidas confirmaciones como "apruebas: y/n" en "reply" a menos que exista una propuesta activa.\n\n'
                 f'Conexiones OAuth en Voice:\n{oauth_summary}\n\n'
                 f'Estado de tareas recientes:\n{tasks_summary}\n\n'
                 f'Casos recientes de Heart:\n{cases_summary}\n\n'
@@ -643,7 +724,106 @@ class PixyMind:
             if isinstance(parsed, dict):
                 action = str(parsed.get('action') or 'REPLY').upper().strip()
                 if action == 'DIAGNOSE':
-                    return self.diagnose(request, source=source)
+                    repair_flag = parsed.get('repair')
+                    return self.diagnose(
+                        request,
+                        source=source,
+                        repair_override=(bool(repair_flag) if isinstance(repair_flag, bool) else None),
+                    )
+                if action == 'SHOW_IDENTITY':
+                    khai_p = memory.get_section('PERSONALITY') if memory and hasattr(memory, 'get_section') else '(no disponible)'
+                    pixy_p = memory.get_section('pixy') if memory and hasattr(memory, 'get_section') else '(no disponible)'
+                    return f"<PERSONALITY> (Khai):\n{khai_p}\n\n<pixy> (Pixy):\n{pixy_p}"
+                if action in {'PROPOSE_KHAI_PERSONALITY', 'PROPOSE_PIXY_PERSONALITY'}:
+                    sec = 'PERSONALITY' if action == 'PROPOSE_KHAI_PERSONALITY' else 'pixy'
+                    new_content = str(parsed.get('content') or '').strip()
+                    if not new_content:
+                        return 'Indica el nuevo texto o el ajuste que quieres aplicar.'
+                    current = memory.get_section(sec) if memory and hasattr(memory, 'get_section') else ''
+                    proposal = {
+                        'proposal_id': 'root_' + uuid.uuid4().hex[:12],
+                        'type': 'personality',
+                        'section': sec,
+                        'content': new_content,
+                        'created_at': time.time(),
+                        'requested_by': source,
+                    }
+                    self.set_pending_root_proposal(proposal)
+                    label = '<pixy>' if sec == 'pixy' else '<PERSONALITY>'
+                    return (
+                        f"Propuesta administrativa (Nivel Root - {label}):\n"
+                        f"Actual:\n«{current or '(vacío)'}»\n\n"
+                        f"Nuevo:\n«{new_content}»\n\n"
+                        f"Responde 'y' para aprobar o 'n' para cancelar."
+                    )
+                if action == 'ROLLBACK_IDENTITY':
+                    sec = parsed.get('section')
+                    if isinstance(sec, str) and sec.strip().upper() == 'CORE_RULES':
+                        return 'La sección <CORE_RULES> está bloqueada y no se puede modificar ni revertir vía Pixy.'
+                    proposal = {
+                        'proposal_id': 'root_' + uuid.uuid4().hex[:12],
+                        'type': 'rollback_identity',
+                        'section': sec.strip() if isinstance(sec, str) and sec.strip() else None,
+                        'created_at': time.time(),
+                        'requested_by': source,
+                    }
+                    self.set_pending_root_proposal(proposal)
+                    target = f"<{sec}>" if sec else "la última sección modificada"
+                    return f"Propuesta administrativa (Rollback de identidad):\n¿Deseas revertir {target} a la versión anterior?\nResponde 'y' para aprobar o 'n' para cancelar."
+                if action == 'SHOW_USER_MEMORY':
+                    curated = getattr(memory, 'curated', None)
+                    user_md = curated.read('USER') if curated else '(sin USER.md)'
+                    mem_md = curated.read('MEMORY') if curated else '(sin MEMORY.md)'
+                    prof = memory.get_user_profile() if memory and hasattr(memory, 'get_user_profile') else {}
+                    return f"USER.md:\n{user_md}\n\nMEMORY.md:\n{mem_md}\n\nPerfil estructurado:\n{json.dumps(prof, ensure_ascii=False)}"
+                if action == 'PROPOSE_USER_MEMORY_EDIT':
+                    doc = str(parsed.get('doc_name') or 'USER').upper().replace('.MD', '')
+                    if doc not in {'USER', 'MEMORY'}:
+                        doc = 'USER'
+                    new_entry = str(parsed.get('content') or '').strip()
+                    if not new_entry:
+                        return 'Indica qué dato quieres que guarde en memoria.'
+                    proposal = {
+                        'proposal_id': 'root_' + uuid.uuid4().hex[:12],
+                        'type': 'memory_edit',
+                        'doc_name': doc,
+                        'mode': 'append',
+                        'content': new_entry,
+                        'created_at': time.time(),
+                        'requested_by': source,
+                    }
+                    self.set_pending_root_proposal(proposal)
+                    return f"Propuesta administrativa (Memoria {doc}.md):\n¿Deseas guardar:\n«{new_entry}»?\nResponde 'y' para aprobar o 'n' para cancelar."
+                if action == 'PROPOSE_USER_MEMORY_FORGET':
+                    doc = str(parsed.get('doc_name') or 'USER').upper().replace('.MD', '')
+                    if doc not in {'USER', 'MEMORY'}:
+                        doc = 'USER'
+                    needle = str(parsed.get('target_id') or parsed.get('content') or '').strip()
+                    if not needle:
+                        return 'Indica qué dato o línea exacta quieres olvidar.'
+                    proposal = {
+                        'proposal_id': 'root_' + uuid.uuid4().hex[:12],
+                        'type': 'memory_forget',
+                        'doc_name': doc,
+                        'target_text': needle,
+                        'created_at': time.time(),
+                        'requested_by': source,
+                    }
+                    self.set_pending_root_proposal(proposal)
+                    return f"Propuesta administrativa (Olvidar en {doc}.md):\n¿Deseas eliminar las líneas que contengan «{needle}»?\nResponde 'y' para aprobar o 'n' para cancelar."
+                if action == 'ROLLBACK_USER_MEMORY':
+                    doc = parsed.get('doc_name')
+                    doc_clean = str(doc).upper().replace('.MD', '') if isinstance(doc, str) and doc.strip() else None
+                    proposal = {
+                        'proposal_id': 'root_' + uuid.uuid4().hex[:12],
+                        'type': 'rollback_memory',
+                        'doc_name': doc_clean if doc_clean in {'USER', 'MEMORY'} else None,
+                        'created_at': time.time(),
+                        'requested_by': source,
+                    }
+                    self.set_pending_root_proposal(proposal)
+                    target = f"{doc_clean}.md" if doc_clean else "la última memoria modificada"
+                    return f"Propuesta administrativa (Rollback de memoria):\n¿Deseas revertir {target} a la revisión anterior?\nResponde 'y' para aprobar o 'n' para cancelar."
                 if action == 'CONNECT_OAUTH':
                     oauth = getattr(self.manager, 'oauth', None)
                     if oauth is None:
@@ -719,11 +899,15 @@ class PixyMind:
             recovery.await_approval(case['case_id'], auth)
         return auth
 
-    def diagnose(self, request, source='telegram'):
+    def diagnose(self, request, source='telegram', repair_override=None):
         # Reports may inspect incidents; only an explicit repair instruction
         # can create a plan and ask Pixy for authority.
-        repair = bool(re.search(r'\b(?:repara\w*|arregl\w*|soluciona\w*|remedia\w*|corrig\w*|repair|fix)\b',
+        repair = (
+            bool(repair_override)
+            if repair_override is not None
+            else bool(re.search(r'\b(?:repara\w*|arregl\w*|soluciona\w*|remedia\w*|corrig\w*|repair|fix)\b',
                                 request, re.IGNORECASE))
+        )
         reference = re.search(r'\b(?:cycle_|task_|run_|auth_|order_|req_|req-|trace-|tr-|case-)[a-zA-Z0-9_-]+\b'
                               r'|\btelegram:[0-9]+\b', request)
         if reference and not repair and self.journal:
@@ -750,22 +934,31 @@ class PixyMind:
             if auth:
                 # Approval wording is a deterministic part of the authority boundary.
                 return self._fallback_diagnosis_text(case, plan, auth)
+            memory = getattr(self.manager, 'memory', None)
+            pixy_persona = ''
+            if memory and hasattr(memory, 'get_section'):
+                try:
+                    pixy_persona = memory.get_section('pixy') or ''
+                except Exception:
+                    pixy_persona = ''
+            persona_note = f"Tu tono y personalidad (<pixy>): {pixy_persona}\n" if pixy_persona else ''
             if plan:
                 prompt = (
-                    "Eres Pixy. Explica al propietario este diagnóstico de Heart en máximo 3 o 4 líneas directas.\n"
-                    f"Caso: {case['case_id']}\n"
-                    f"Diagnóstico: {json.dumps(case.get('diagnosis'), ensure_ascii=False)}\n"
-                    f"Plan: {json.dumps(plan, ensure_ascii=False)}\n"
-                    "Indica la evidencia, la causa raíz probable y la acción propuesta por Heart. "
-                    "No inventes datos ni afirmes haber modificado nada. PROHIBIDO EL USO DE EMOTICONES O EMOJIS. "
+                    "Eres Pixy. Habla natural, directa y sin sonar robótica, en máximo 3 o 4 líneas.\n"
+                    + persona_note +
+                    f"Diagnóstico ya ejecutado por Heart: {json.dumps(case.get('diagnosis'), ensure_ascii=False)}\n"
+                    f"Plan propuesto por Heart: {json.dumps(plan, ensure_ascii=False)}\n"
+                    "Explica en simple qué falló, por qué y qué propone hacer Heart. "
+                    "No inventes datos ni digas que ya se aplicó. PROHIBIDO EL USO DE EMOTICONES O EMOJIS.\n"
                 )
             else:
                 prompt = (
-                    "Eres Pixy. Explica al propietario este diagnóstico de Heart en máximo 3 o 4 líneas directas.\n"
-                    f"Caso: {case['case_id']}\n"
-                    f"Diagnóstico: {json.dumps(case.get('diagnosis'), ensure_ascii=False)}\n"
-                    "Indica la evidencia encontrada, la causa probable y el paso concreto que el propietario puede realizar. "
-                    "Sé concisa, técnica y directa sin relleno ni emoticones. PROHIBIDO EL USO DE EMOTICONES O EMOJIS."
+                    "Eres Pixy. Habla natural, directa y sin sonar robótica, en máximo 3 o 4 líneas.\n"
+                    + persona_note +
+                    f"Diagnóstico ya ejecutado por Heart: {json.dumps(case.get('diagnosis'), ensure_ascii=False)}\n"
+                    "Explica en simple qué pasó y cuál es el siguiente paso práctico para destrabarlo. "
+                    "NUNCA le digas al usuario que 'remita a Heart el caso' ni muestres IDs internos crudos: tú ya consultaste a Heart. "
+                    "PROHIBIDO EL USO DE EMOTICONES O EMOJIS.\n"
                 )
             if auth:
                 prompt += 'Termina exactamente con: apruebas: y/n'
