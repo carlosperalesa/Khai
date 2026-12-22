@@ -195,6 +195,30 @@ class Hand:
             else "No declares dependencias externas # PIP (no permitidas en este runtime)."
         )
         public_dir = caps.filesystem.get("public_output", "/app/data/public")
+        services_meta = []
+        voice_services = getattr(getattr(self, 'manager', None), 'voice_services', None)
+        active_services = voice_services.active_services() if voice_services is not None and hasattr(voice_services, 'active_services') else {}
+        for ref in task.get('services', []):
+            sid, op_name = ref.get('service_id'), ref.get('operation')
+            op_spec = (active_services.get(sid, {}).get('operations', {}).get(op_name) or {}) if isinstance(active_services, dict) else {}
+            entry = dict(ref)
+            for field in ('url', 'method', 'parameters', 'effect', 'content_types'):
+                if field in op_spec:
+                    entry[field] = op_spec[field]
+            services_meta.append(entry)
+        memory = getattr(getattr(self, 'manager', None), 'memory', None)
+        user_profile = memory.get_user_profile() if memory is not None and hasattr(memory, 'get_user_profile') else {}
+        prev_code = str(task.get('code', ''))
+        planned_spec = task.get('planned_skill_spec') or {}
+        if not prev_code and planned_spec.get('previous_version_id'):
+            try:
+                prev_ver = self.version(planned_spec['previous_version_id'])
+                prev_dir = self.root / (prev_ver['skill_name'] if prev_ver['status'] == 'active' else '.' + prev_ver['skill_name'])
+                prev_main = prev_dir / 'app' / 'main.py'
+                if prev_main.is_file():
+                    prev_code = prev_main.read_text(encoding='utf-8')
+            except Exception:
+                pass
         prompt = f'''Eres Hand, constructor autónomo de capacidades. Investiga cuando falte información,
 usa los errores de herramientas para corregir el artefacto y termina únicamente llamando finish_code.
 Escribe Python autónomo para el objetivo: {task['request']}
@@ -205,34 +229,34 @@ Para leer PDF, CSV o XLSX ya presentes en los datos de la skill, usa
 `from khai_documents import read_document` y `read_document(ruta_relativa)`.
 PDF requiere pypdf==6.21.4; XLSX openpyxl==3.1.5 y defusedxml==0.7.1 en # PIP.
 No inventes documentos adjuntos ni rutas; la extracción es acotada y no incluye OCR.
-El entorno está aislado en contenedor; no uses subprocess, ctypes, multiprocessing ni librerías de escape del sistema.
+El entorno está aislado en contenedor; no uses subprocess, ctypes, multiprocessing, importlib, builtins, pty, shlex ni librerías de escape del sistema. Tampoco uses `__import__`, `getattr`, `setattr`, `compile`, `eval` ni `exec` (Pixy los rechaza). Usa `dict.get(...)` o acceso directo a claves en lugar de `getattr`.
 El worker no tiene red directa (network_mode: {caps.gateway_api.get('network_mode', 'none')}). Si el manifiesto declara 'Network', usa exclusivamente
 `from {gateway_mod} import {gateway_fn}` y `{gateway_fn}(service, operation, params)` con los
-servicios y operaciones aprobados que se indican abajo. Nunca uses urllib.request,
+servicios y operaciones aprobados que se indican abajo. Usa EXACTAMENTE los nombres de parámetros listados en `parameters` de cada servicio aprobado. Nunca uses urllib.request,
 requests, httpx ni sockets para salir directamente.
 Cuando se reutilice la skill, los parámetros tipados estarán en
-`from khai_input import params`. Diseña el código para usar esos parámetros y
-validarlos; el texto original seguirá disponible en sys.argv[1].
-El script debe manejar posibles errores e imprimir el resultado claro y formateado en stdout, o escribir en {public_dir}.
+`from khai_input import params`. Diseña el código para usar esos parámetros de forma GENÉRICA para cualquier entrada válida (NUNCA restrinjas ni fijes la ciudad, país, fecha o consulta de ejemplo dentro del código; p. ej. si el objetivo menciona Santiago, acepta cualquier ciudad en `params` y envíala dinámicamente al servicio); el texto original seguirá disponible en sys.argv[1].
 Si hay un contrato de acción planificada, implementa solamente esa acción usando obligatoriamente '# MODE: SAFE' en la primera línea. Lee sus entradas de
 `khai_input.params` y emite exactamente un objeto JSON en stdout que cumpla su output_schema.
+Si NO hay contrato de acción planificada, usa '# MODE: SAFE' y emite en stdout un objeto JSON válido `{{"resultado": "<texto en español claro>"}}` para que la skill sea reutilizable dentro de recetas.
 No incorpores otras acciones del objetivo compuesto dentro de esta skill.
 NO uses emoticones ni emojis en las salidas impresas ni en el código.
 REGLA OBLIGATORIA DE LOCALIZACIÓN Y ESTILO HUMANO:
-Al consumir APIs externas (de clima, noticias, geografía, etc.), configura SIEMPRE parámetros métricos (ej. 'units': 'metric' para obtener grados Celsius en APIs como OpenWeatherMap) y lenguaje español ('lang': 'es'), salvo que el usuario pida explícitamente otra unidad.
+Al consumir APIs externas (de clima, noticias, geografía, etc.), respeta las preferencias del perfil del usuario abajo (ej. si `units` es `metric`, envía `'units': 'metric'` para obtener grados Celsius en APIs como OpenWeatherMap; si el servicio admite `lang`, envía `'lang': 'es'`), salvo que el objetivo pida explícitamente otra unidad.
 El resultado emitido por la skill debe estar redactado en español conversacional, fluido y claro para una persona. NUNCA incluyas prefijos técnicos ni de depuración en el texto de salida (estrictamente prohibido anteponer 'Paso X:', 'Weather info:', 'Resultado:' o nombres de campos internos).
 Los servicios AGENT escuchan en 8080 dentro del contenedor; no se publican puertos.
 GOD permite la API BaseSkill desde app.hand.base_skill; tampoco da permisos al host.
 No uses BaseSkill en SAFE. No inventes aprobaciones o resultados verificados.
+Preferencias actuales del usuario: {json.dumps(user_profile, ensure_ascii=False)}
 Facultades del runtime: {json.dumps(caps.to_dict(), ensure_ascii=False)}
 Manifiesto: {json.dumps(task.get('manifest', {}), ensure_ascii=False)}
-Servicios aprobados para este objetivo: {json.dumps(task.get('services', []), ensure_ascii=False)}
+Servicios aprobados para este objetivo: {json.dumps(services_meta, ensure_ascii=False)}
 Reglas aplicables: {json.dumps(guidelines, ensure_ascii=False)}
 Hipótesis a probar: {hypothesis or ''}
 Resultado/rechazo anterior: {str(task.get('feedback', ''))}
 Alcance confirmado por el propietario: {json.dumps((task.get('scope_revisions') or [{}])[-1], ensure_ascii=False)}
-Contrato de acción planificada: {json.dumps(task.get('planned_skill_spec') or {}, ensure_ascii=False)}
-Código anterior: {str(task.get('code', ''))}
+Contrato de acción planificada: {json.dumps(planned_spec, ensure_ascii=False)}
+Código anterior: {prev_code}
 Notas de episodios relevantes: {json.dumps(self._episode_context(task['request']), ensure_ascii=False)}
 '''
         result, run_id = self.agent.run(task.get('id'), 'Construye la skill solicitada.', prompt, [
@@ -308,6 +332,12 @@ Notas de episodios relevantes: {json.dumps(self._episode_context(task['request']
                                                   'input_schema', 'output_schema')}
             spec.update(runtime=mode, dependencies=dependencies, services=task.get('services', []),
                         verifier={'kind': 'owner_criterion'})
+            if task.get('requested_capability'):
+                spec['capability'] = task['requested_capability']
+            if task.get('requested_provider'):
+                spec['provider'] = task['requested_provider']
+            if task.get('provider_aliases'):
+                spec['aliases'] = list(task['provider_aliases'])
             return validate_skill_spec(spec)
         if not self.llm:
             return None
@@ -390,14 +420,35 @@ Notas de episodios relevantes: {json.dumps(self._episode_context(task['request']
             "effect_contract": None
         }
         field_list = ", ".join(sorted(template.keys()))
+        existing_for_provider = []
+        voice_services = getattr(getattr(self, 'manager', None), 'voice_services', None)
+        if voice_services is not None and hasattr(voice_services, 'active_services'):
+            req_prov = str(task.get('requested_provider') or '').strip().lower().replace('-', '').replace('_', '')
+            for sid, sdata in (voice_services.active_services() or {}).items():
+                if req_prov and req_prov in sid.lower().replace('-', '').replace('_', ''):
+                    for op_name, op_spec in (sdata.get('operations') or {}).items():
+                        existing_for_provider.append({
+                            'service_id': sid, 'operation': op_name, 'version': op_spec.get('version'),
+                            'url': op_spec.get('url'), 'method': op_spec.get('method'),
+                            'parameters': op_spec.get('parameters'), 'effect': op_spec.get('effect'),
+                            'content_types': op_spec.get('content_types'),
+                            'credential_ref': op_spec.get('credential'),
+                            'credential_header': op_spec.get('credential_header'),
+                            'credential_prefix': op_spec.get('credential_prefix'),
+                            'effect_contract': op_spec.get('effect_contract'),
+                        })
         prompt = ("Eres Hand. Investiga documentación oficial antes de declarar una operación HTTPS para cumplir el Objetivo. "
                   "No adivines campos ni cambies de proveedor silenciosamente. Usa web_search tantas veces "
                   "como aporte información; cada error de validate_descriptor debe corregirse. Termina solo "
                   "con finish_descriptor. El descriptor DEBE contener exactamente estos 15 campos: " + field_list + ". "
                   "Importante: los campos 'service_id', 'operation' y 'version' deben empezar con una letra minúscula y contener solo caracteres [a-z0-9_-] (sin puntos, ejemplo: 'v1', 'v2_5'). "
                   "Si el servicio requiere API key o autenticación, NO la pases como parámetro en la URL; declara 'credential_ref' con el nombre de la variable de entorno en mayúsculas (ej. 'PROVIDER_API_KEY') y 'credential_header' (ej. 'x-api-key'). "
+                  "Si ya existe un servicio aprobado abajo que satisface el proveedor y el objetivo (por ejemplo un endpoint gratuito/estándar compatible con parámetros por nombre como 'q'), reutilízalo con los mismos campos en finish_descriptor. "
                   "Ejemplo ilustrativo de estructura: " + json.dumps(template, ensure_ascii=False) +
+                  "\nServicios ya aprobados compatibles con este proveedor: " + json.dumps(existing_for_provider, ensure_ascii=False) +
                   "\nObjetivo: " + str(task['request']) +
+                  "\nProveedor solicitado por el propietario (RESPETAR ESTRICTAMENTE, NO sustituir): " + str(task.get('requested_provider') or 'no especificado') +
+                  "\nCapacidad solicitada: " + str(task.get('requested_capability') or 'no especificada') +
                   "\nError o evidencia anterior: " + str(task.get('feedback') or 'ninguno') +
                   "\nNotas relevantes: " + json.dumps(self._episode_context(task['request']), ensure_ascii=False))
         result, run_id = self.agent.run(task.get('id'), 'Investiga y declara el servicio necesario.', prompt, [

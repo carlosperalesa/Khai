@@ -6,12 +6,13 @@ KHAI opera en **Azure (`vm-carlosperales`, `Standard_B2ats_v2` Free Tier, `chile
 
 - **Certificado TLS (`carlosperales.dev`):** renovado hasta el **22 de marzo de 2027** con hook automático de despliegue (`/etc/letsencrypt/renewal-hooks/deploy/khai-cert-sync.sh`).
 - **Seguridad `:8443`:** documentación automática de FastAPI (`/openapi.json`, `/docs`, `/redoc`) deshabilitada públicamente y puerto interno `:8000` ligado a `127.0.0.1`.
-- **Catálogo `/models` (ordenado por potencia):**
-  1. Nivel 1 (Base, default): `gemini-2.5-flash` (Google AI Studio Free Tier).
-  2. Nivel 2 (Ligero+): `gpt-6-luna` (Azure OpenAI).
-  3. Nivel 3 (Intermedio): `gemma-4-31b-it` (Google AI Studio Free Tier).
-  4. Nivel 4 (Potente): `gpt-6.1-terra` (Azure OpenAI).
-  5. Nivel 5 (Máximo): `gpt-6-sol` (Azure OpenAI).
+- **Catálogo `/models` (ordenado por potencia y razonamiento):**
+  1. Nivel 1 (Base, default): `gemini-2.5-flash` (Google AI Studio Free Tier, `thinkingBudget: -1`).
+  2. Nivel 2 (Ligero+): `gpt-6-luna` (Azure OpenAI Responses API, `effort: medium`).
+  3. Nivel 3 (Intermedio): `gemini-3.8-flash` (Google AI Studio Free Tier, `thinkingLevel: HIGH`, respaldo a `gemma-4-31b-it` y `gemini-2.5-flash`).
+  4. Nivel 4 (Potente): `gpt-6.1-terra` (Azure OpenAI Responses API, `effort: high`).
+  5. Nivel 5 (Máximo — **ACTIVO**): `gpt-6-sol` (Azure OpenAI Responses API, `effort: xhigh` con soporte completo de `tools`).
+- **Skills activas verificadas:** `web-search` (Brave), `document-parser`, `current-weather-openweather` (`.002`, genérica por ciudad en Celsius + JSON) y `mcp-readonly` (`.001`, conector MCP Streamable HTTP estrictamente solo lectura con bloqueo *fail-closed* en doble capa `Voice` + `Skill`).
 - **Backlog:** auto-routing en `Brain` por complejidad de tarea y evaluación de proveedor GPU *pay-per-use* (RunPod / Vast.ai / Modal) para texto e imágenes privadas.
 
 ---

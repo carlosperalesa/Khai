@@ -41,6 +41,18 @@ def _sync_inline_preferences(text: str, memory) -> None:
             if hasattr(memory, 'set_preference'):
                 memory.set_preference('user_city', city)
 
+    # Unidades (sistema métrico / Celsius vs imperial / Fahrenheit)
+    if re.search(r'\b(?:celsius|cent[ií]grados|sistema\s+m[eé]trico|unidades\s+m[eé]tricas|en\s+m[eé]trico|°c)\b', low):
+        if hasattr(memory, 'set_user_profile'):
+            memory.set_user_profile(units='metric')
+        if hasattr(memory, 'set_preference'):
+            memory.set_preference('user_units', 'metric')
+    elif re.search(r'\b(?:fahrenheit|sistema\s+imperial|unidades\s+imperiales|°f)\b', low):
+        if hasattr(memory, 'set_user_profile'):
+            memory.set_user_profile(units='imperial')
+        if hasattr(memory, 'set_preference'):
+            memory.set_preference('user_units', 'imperial')
+
 
 def _is_cognitive_discrepancy(text: str) -> bool:
     if not text:

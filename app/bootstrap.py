@@ -97,7 +97,7 @@ class ModuleManager:
         self.skill_selector = SkillSelector(self.hand.catalog, encoder, self.llm,
             threshold=float(threshold) if threshold and encoder else None,
             min_margin=float(margin) if margin and encoder else None)
-        self.action_planner = ActionPlanner(self.llm, self.hand.catalog)
+        self.action_planner = ActionPlanner(self.llm, self.hand.catalog, memory=self.memory)
         choice = os.getenv('KHAI_RUNTIME','docker')
         if choice not in {'docker','local'}:
             raise ValueError('KHAI_RUNTIME must be docker or local')

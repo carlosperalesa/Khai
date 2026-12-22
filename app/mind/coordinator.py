@@ -1001,6 +1001,25 @@ class Coordinator:
                       prior.get('params') == params and
                       prior.get('services') == spec['services'] else None)
         resolved_svcs = spec.get('services') or [p['ref'] for p in task.get('setup_proposals', []) if p.get('ref')] or list((task.get('creation_consent') or {}).get('allowed_services', []))
+        evolution_updates = {}
+        if missing and action.get('previous_version_id') and hasattr(self.manager, 'hand'):
+            try:
+                prev_record = self.manager.hand.catalog.get(action['previous_version_id'])
+                if prev_record:
+                    prev_spec = prev_record['spec']
+                    if not task.get('requested_capability') and prev_spec.get('capability'):
+                        evolution_updates['requested_capability'] = prev_spec['capability']
+                    if not task.get('requested_provider') and prev_spec.get('provider'):
+                        evolution_updates['requested_provider'] = prev_spec['provider']
+                    if not resolved_svcs and prev_spec.get('services'):
+                        resolved_svcs = list(prev_spec['services'])
+                prev_ver = self.manager.hand.version(action['previous_version_id'])
+                prev_dir = self.manager.hand.root / (prev_ver['skill_name'] if prev_ver['status'] == 'active' else '.' + prev_ver['skill_name'])
+                prev_main = prev_dir / 'app' / 'main.py'
+                if prev_main.is_file() and not task.get('code'):
+                    evolution_updates['code'] = prev_main.read_text(encoding='utf-8')
+            except Exception:
+                pass
         self.store.update(task['id'], expected={'RECIPE_STEP'}, state='GENERATING',
                           selected_version_id=selected_version_id,
                           version_id=selected_version_id,
@@ -1010,7 +1029,8 @@ class Coordinator:
                           planned_skill_spec=action if missing else None,
                           reuse_authorized_hash=reuse_hash, reused_step_receipt=None,
                           artifact=None, artifact_hash=None, authorized_hash=None,
-                          approval=None, execution_id=None, result=None, grants=[])
+                          approval=None, execution_id=None, result=None, grants=[],
+                          **evolution_updates)
         if len(task['recipe']['steps']) > 1:
             self.notify(f"{task['id']}: estoy realizando: {spec['description'][:180]}")
 
@@ -2034,10 +2054,12 @@ class Coordinator:
         return all(active.get(ref['service_id'], {}).get('operations', {})
                    .get(ref['operation'], {}).get('version') == ref['version'] for ref in refs)
 
-    def _setup_service(self, request, manifest, step_id=None):
+    def _setup_service(self, request, manifest, step_id=None, *, provider=None, capability=None):
         """Stage a concrete provider before asking for the one-time setup decision."""
         descriptor, descriptor_hash = self.manager.hand.describe_service({
-            'request': request, 'manifest': manifest})
+            'request': request, 'manifest': manifest,
+            'requested_provider': provider,
+            'requested_capability': capability})
         return {'step_id': step_id, 'hash': descriptor_hash,
                 'effect': descriptor['effect'],
                 'host': urlsplit(descriptor['url']).hostname,
@@ -2365,7 +2387,9 @@ class Coordinator:
                                         setup.append(self._setup_service(
                                             action['description'],
                                             {'purpose': action['description'],
-                                             'capabilities': action['capabilities']}, step_id))
+                                             'capabilities': action['capabilities']}, step_id,
+                                            provider=intent.get('provider') or task.get('requested_provider'),
+                                            capability=intent.get('capability') or task.get('requested_capability')))
                         next_state = ('WAITING_CREATION_APPROVAL' if consent_needed else
                                       'SCOPE_PLANNING' if missing_values else 'RECIPE_STEP')
                         routed = self.store.update(tid, expected={'ROUTING'}, state=next_state,
@@ -2459,7 +2483,10 @@ class Coordinator:
                 hypotheses.sort(key=lambda h: h['confidence'], reverse=True)
 
                 if not direct and not task.get('creation_consent') and not intent.get('creation_requested'):
-                    setup = ([self._setup_service(goal, manifest)]
+                    setup = ([self._setup_service(
+                        goal, manifest,
+                        provider=intent.get('provider') or task.get('requested_provider'),
+                        capability=intent.get('capability') or task.get('requested_capability'))]
                              if 'Network' in manifest['capabilities'] else [])
                     self.store.update(tid, expected={'ROUTING'}, state='WAITING_CREATION_APPROVAL', request=goal,
                                       original_request=request,
@@ -2592,8 +2619,15 @@ class Coordinator:
                     name, version = selected_version['skill_name'], selected_version
                     skill_spec_hash = self.manager.hand.catalog.get(selected_version_id)['spec_hash']
                 else:
+                    fallback_slug = None
+                    cap = task.get('requested_capability')
+                    prov = task.get('requested_provider')
+                    if cap and prov:
+                        cap_label = 'clima' if str(cap).lower() == 'weather' else str(cap).lower()
+                        raw_slug = f"{cap_label}-{str(prov).lower()}"
+                        fallback_slug = re.sub(r'[^a-z0-9-]+', '-', raw_slug).strip('-')[:63].rstrip('-')
                     name = ((task.get('planned_skill_spec') or {}).get('skill_id') or
-                            task.get('skill_name') or 'skill-' + tid.removeprefix('task_'))
+                            task.get('skill_name') or fallback_slug or 'skill-' + tid.removeprefix('task_'))
                     if task.get('version_id'):
                         prior = self.manager.hand.version(task['version_id'])
                         if prior['status'] in {'draft', 'approved'}:

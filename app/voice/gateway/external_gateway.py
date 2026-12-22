@@ -66,12 +66,27 @@ def batch_effects(batch, request_items, reply):
 
 
 class ExternalGateway:
+    _MCP_READ_ONLY_METHODS = frozenset({
+        'initialize',
+        'notifications/initialized',
+        'ping',
+        'tools/list',
+        'tools/call',
+        'resources/list',
+        'resources/templates/list',
+        'resources/read',
+        'prompts/list',
+        'prompts/get',
+    })
+    _MCP_SESSION_TTL = 300.0
+
     def __init__(self, policy_path, secrets, events=None, db=None, registry=None, execution_authority=None):
         path = Path(policy_path)
         self._static_services = (yaml.safe_load(path.read_text(encoding='utf-8')) or {}).get('services',{}) if path.exists() else {}
         self.registry = registry
         self.secrets, self.events = secrets, events
         self.calls = defaultdict(deque)
+        self._mcp_sessions = {}
         self.db = db
         self.execution_authority = execution_authority
         self.journal = None  # Bootstrap supplies the common control journal, not Voice's DB.
@@ -395,6 +410,17 @@ class ExternalGateway:
             path = url.path or '/'
             query = url.query
             body = None
+            is_mcp = method == 'POST' and 'jsonrpc' in params
+            if is_mcp:
+                rpc_method = params.get('method')
+                if spec.get('effect') == 'read' and rpc_method not in self._MCP_READ_ONLY_METHODS:
+                    raise PermissionError('MCP method is not allowed on a read-only service')
+                headers['MCP-Protocol-Version'] = '2025-03-26'
+                session_entry = self._mcp_sessions.get((service, operation))
+                if session_entry and time.monotonic() < session_entry[1]:
+                    headers['Mcp-Session-Id'] = session_entry[0]
+                elif session_entry:
+                    self._mcp_sessions.pop((service, operation), None)
             if method == 'GET':
                 extra = urlencode(params)
                 query = '&'.join(x for x in (query,extra) if x)
@@ -407,6 +433,14 @@ class ExternalGateway:
             response = connection.getresponse()
             if not 200 <= response.status < 300:
                 raise ProviderHTTPError(response.status)
+            if is_mcp:
+                session_id = response.getheader('Mcp-Session-Id')
+                if session_id and len(session_id) <= 256:
+                    self._mcp_sessions[(service, operation)] = (session_id, time.monotonic() + self._MCP_SESSION_TTL)
+                if response.status in {202, 204}:
+                    if self.events:
+                        self.events.emit('voice','external_request',metadata={'service':service,'operation':operation,'size':0})
+                    return {'content_type':'application/json','body':b'{"ok":true}'}
             mime = (response.getheader('Content-Type') or '').split(';')[0].lower()
             if mime not in spec.get('content_types',['application/json']):
                 raise PermissionError('Unexpected response type')
@@ -425,6 +459,24 @@ class ExternalGateway:
             raw = b''.join(chunks)
             if value and value.encode('utf-8') in raw:
                 raise PermissionError('Provider response reflected a credential')
+            if is_mcp and mime == 'text/event-stream':
+                rpc_message = None
+                for line in raw.decode('utf-8', errors='replace').splitlines():
+                    if not line.startswith('data:'):
+                        continue
+                    payload_text = line[5:].strip()
+                    if not payload_text or payload_text == '[DONE]':
+                        continue
+                    try:
+                        parsed = json.loads(payload_text)
+                    except json.JSONDecodeError:
+                        continue
+                    if isinstance(parsed, dict) and ('result' in parsed or 'error' in parsed or parsed.get('jsonrpc') == '2.0'):
+                        rpc_message = parsed
+                if rpc_message is None:
+                    raise ValueError('MCP SSE stream did not return a JSON-RPC message')
+                raw = json.dumps(rpc_message, ensure_ascii=False).encode('utf-8')
+                mime = 'application/json'
             if self.events:
                 self.events.emit('voice','external_request',metadata={'service':service,'operation':operation,'size':length})
             return {'content_type':mime,'body':raw}

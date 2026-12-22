@@ -67,9 +67,10 @@ def _clean_llm_json(raw):
 
 
 class ActionPlanner:
-    def __init__(self, llm, catalog):
+    def __init__(self, llm, catalog, memory=None):
         self.llm = llm
         self.catalog = catalog
+        self.memory = memory
 
     @staticmethod
     def _convert_template_steps(proposal, records):
@@ -281,10 +282,10 @@ class ActionPlanner:
         user_profile = getattr(self, 'user_profile', None)
         if user_profile is None and hasattr(self, 'memory') and hasattr(self.memory, 'get_user_profile'):
             user_profile = self.memory.get_user_profile()
-        profile_str = json.dumps(user_profile or {"language": "es", "city": "Santiago", "country": "Chile", "units": "metric"}, ensure_ascii=False)
+        profile_str = json.dumps(user_profile or {}, ensure_ascii=False)
         prompt = (
             f'Objetivo del usuario: "{request}"\n'
-            f'Perfil y contexto del usuario (preferencias por defecto): {profile_str}\n'
+            f'Perfil y contexto del usuario (preferencias guardadas): {profile_str}\n'
             f'Conversación reciente (no acredita acciones): {conversation_context}\n'
             f'Estado real de tareas: {json.dumps(task_context or [], ensure_ascii=False)}\n'
             'Resuelve instrucciones breves como «hazlo» usando el objetivo del contexto. '
@@ -295,9 +296,10 @@ class ActionPlanner:
             'Instrucciones de asignación, evolución y extracción de parámetros:\n'
             '1. Si una habilidad existente resuelve el objetivo COMPLETO y cubre todos los datos solicitados, asígnala en "use_existing_skill" con su skill_id y "new_skill": null.\n'
             '2. Si una habilidad existente cubre el tema pero es INCOMPLETA (ej. faltan datos como viento o pronóstico, o el usuario corrigió su comportamiento previo como unidades), o si ninguna habilidad existente sirve:\n'
-            '   Declara la habilidad en "new_skill". Si es una mejora o ampliación de una habilidad existente, usa el mismo skill_id (o uno descriptivo) y detalla en "description" los nuevos requerimientos completos (ej. incluir viento, usar unidades métricas, etc.). Esto activará el Protocolo de Evolución de Khai para crear una nueva versión superadora.\n'
-            '3. EXTRACCIÓN INTELIGENTE DE ENTRADAS ("inputs"): Extrae en "inputs" los valores concretos que el usuario mencionó en su solicitud (ej. si requiere "city" y dijo "clima en Viña del Mar", asigna "city": "Viña del Mar"). Si el usuario no especificó un parámetro pero este existe en su perfil de contexto (ej. "city": "Santiago"), usa ese valor por defecto en "inputs". Solo omite parámetros no mencionados que tampoco estén en el perfil.\n'
-            '4. El router ya confirmó este objetivo ejecutable. Construye sus acciones; '
+            '   Declara la habilidad en "new_skill". Si es una mejora o ampliación de una habilidad existente, usa EXACTAMENTE el mismo skill_id y detalla en "description" los nuevos requerimientos completos (ej. incluir viento, usar unidades métricas/Celsius, etc.). Esto activará el Protocolo de Evolución de Khai para crear una nueva versión superadora (.002).\n'
+            '3. IDENTIDAD GENÉRICA OBLIGATORIA: El "skill_id" y la "description" deben nombrar la capacidad reutilizable + proveedor (ej. "clima-openweather" recibiendo el parámetro "city", nunca "clima-santiago-openweather"). PROHIBIDO incluir ciudades, fechas, nombres propios o valores puntuales en "skill_id".\n'
+            '4. EXTRACCIÓN INTELIGENTE DE ENTRADAS ("inputs"): Extrae en "inputs" SOLO los valores concretos que el usuario mencionó en su solicitud (ej. si requiere "city" y dijo "clima en Viña del Mar", asigna "city": "Viña del Mar") o que estén explícitamente presentes en el perfil de contexto guardado arriba. Si el parámetro NO fue mencionado ni está en el perfil, OMÍTELO de "inputs" para que Khai se lo pregunte al usuario; jamás inventes ciudades ni valores por defecto.\n'
+            '5. El router ya confirmó este objetivo ejecutable. Construye sus acciones; '
             'no lo reclasifiques como charla ni respondas al propietario.\n'
             f'Plantilla JSON a seguir estrictamente:\n'
             f'{json.dumps(template_example, ensure_ascii=False)}\n'
@@ -388,8 +390,13 @@ class ActionPlanner:
                     raise ValueError('Missing actions require distinct new skill identities')
                 proposed_names.add(spec['skill_id'])
                 if spec['skill_id'] in {r['skill_id'] for r in active}:
+                    prev_rec = next(r for r in active if r['skill_id'] == spec['skill_id'])
                     action['is_evolution'] = True
-                    action['previous_version_id'] = next(r['version_id'] for r in active if r['skill_id'] == spec['skill_id'])
+                    action['previous_version_id'] = prev_rec['version_id']
+                    prev_svcs = list(prev_rec['spec'].get('services') or [])
+                    if prev_svcs and not action.get('services'):
+                        action['services'] = prev_svcs
+                        specs[version_id]['services'] = prev_svcs
                 normalized_missing[step_id] = action
             elif version_id not in specs:
                 raise ValueError('Unpinned or unavailable action')

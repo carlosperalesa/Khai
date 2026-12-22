@@ -1,0 +1,17 @@
+{
+  "service_id": "mcp_calendar",
+  "operation": "rpc",
+  "version": "v1",
+  "url": "https://example.org/mcp",
+  "method": "POST",
+  "parameters": ["jsonrpc", "id", "method", "params"],
+  "content_types": ["application/json", "text/event-stream"],
+  "max_bytes": 262144,
+  "timeout": 20,
+  "per_minute": 30,
+  "effect": "read",
+  "credential_ref": "MCP_CALENDAR_TOKEN",
+  "credential_header": "Authorization",
+  "credential_prefix": "Bearer ",
+  "effect_contract": null
+}

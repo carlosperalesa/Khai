@@ -192,40 +192,142 @@ class LLMManager:
                 )
         return spec
 
+    def _azure_deployment(self) -> str:
+        secrets = getattr(self, 'secrets', None)
+        dep = (secrets.get('AZURE_OPENAI_DEPLOYMENT') if secrets else None) or os.getenv('AZURE_OPENAI_DEPLOYMENT')
+        return str(dep).strip() if dep and str(dep).strip() else 'gpt-6-luna'
+
+    @staticmethod
+    def _azure_reasoning_effort(deployment: str, kwargs: Dict) -> str | None:
+        if kwargs.get('reasoning_effort'):
+            return str(kwargs['reasoning_effort']).strip().lower()
+        env_effort = os.getenv('KHAI_REASONING_EFFORT', '').strip().lower()
+        if env_effort:
+            return env_effort
+        from app.voice.models import resolve_model
+        spec = resolve_model(deployment)
+        return spec.get('reasoning_effort') if spec else None
+
+    @staticmethod
+    def _responses_input(messages):
+        """Serialize internal chat messages (including tool calls/outputs) for /openai/v1/responses."""
+        items = []
+        for message in messages:
+            role = message.get('role')
+            content = message.get('content')
+            if role == 'system':
+                if content:
+                    items.append({'role': 'developer', 'content': str(content)})
+            elif role == 'tool':
+                items.append({
+                    'type': 'function_call_output',
+                    'call_id': message.get('tool_call_id') or ('call_' + uuid.uuid4().hex),
+                    'output': str(content or ''),
+                })
+            elif role == 'assistant':
+                if content:
+                    items.append({'role': 'assistant', 'content': str(content)})
+                for call in message.get('tool_calls') or []:
+                    items.append({
+                        'type': 'function_call',
+                        'call_id': call.get('id') or ('call_' + uuid.uuid4().hex),
+                        'name': call['name'],
+                        'arguments': json.dumps(call.get('arguments', {}), ensure_ascii=False),
+                    })
+            else:
+                items.append({'role': role or 'user', 'content': str(content or '')})
+        return items
+
+    @staticmethod
+    def _responses_tools(tools):
+        normalized = []
+        for tool in tools or []:
+            fn = tool.get('function', tool)
+            normalized.append({
+                'type': 'function',
+                'name': fn['name'],
+                'description': fn.get('description', ''),
+                'parameters': fn.get('parameters', {'type': 'object', 'properties': {}}),
+            })
+        return normalized
+
+    @staticmethod
+    def _parse_responses_output(data: Dict):
+        texts, calls = [], []
+        for item in data.get('output') or []:
+            kind = item.get('type')
+            if kind == 'message':
+                for part in item.get('content') or []:
+                    if part.get('type') in {'output_text', 'text'} and isinstance(part.get('text'), str):
+                        texts.append(part['text'])
+            elif kind == 'function_call':
+                raw_args = item.get('arguments') or '{}'
+                try:
+                    arguments = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                except json.JSONDecodeError:
+                    arguments = {'_invalid_json': raw_args}
+                calls.append({
+                    'id': item.get('call_id') or item.get('id') or ('call_' + uuid.uuid4().hex),
+                    'name': item.get('name'),
+                    'arguments': arguments,
+                    'thought_signature': 'CgA=',
+                })
+        return '\n'.join(texts).strip(), calls
+
+    def _try_azure_call(self, operation, value, tools, kwargs, model_id, status, now, failures):
+        azure_pool = [c for c in self.api_keys_pool
+                      if c['type'] == 'azure' and now > status.get(c['id'], 0)]
+        models_to_try = [model_id]
+        if model_id == 'gpt-6-sol' and 'gpt-6.1-terra' not in models_to_try:
+            models_to_try.append('gpt-6.1-terra')
+        for credential in azure_pool:
+            for candidate_model in models_to_try:
+                budget = current_budget.get()
+                call_kwargs = dict(kwargs)
+                if budget:
+                    receipt = budget()
+                    call_kwargs['_deadline'] = min(call_kwargs.get('_deadline', float('inf')), receipt['deadline'])
+                try:
+                    if call_kwargs.get('_deadline'):
+                        remaining = call_kwargs['_deadline'] - time.time()
+                        if remaining <= 0:
+                            raise ModelUnavailable('Se agotó el plazo de inferencia; la solicitud conserva su estado.')
+                        call_kwargs['_timeout'] = min(60, remaining)
+                    az_kwargs = {**call_kwargs, 'model': candidate_model}
+                    if operation == 'generate':
+                        return True, self._generate_azure(value, credential['key'], az_kwargs)
+                    result = self._complete_azure(value, tools, credential['key'], az_kwargs)
+                    result.setdefault('provider', 'azure')
+                    result.setdefault('model', candidate_model)
+                    return True, result
+                except LLMContentRejected:
+                    raise
+                except Exception as exc:
+                    code = getattr(getattr(exc, 'response', None), 'status_code', None)
+                    detail = f'HTTP {code}' if code else type(exc).__name__
+                    logger.warning('Azure model %s no disponible (%s)', candidate_model, detail)
+                    failures.append({'profile': candidate_model, 'provider': 'azure', 'error_type': type(exc).__name__, 'http_status': code})
+                    if code in {401, 403}:
+                        self._mark_key_failed(credential['id'], 300)
+                        break
+                    if candidate_model == models_to_try[-1]:
+                        self._mark_key_failed(credential['id'], 300 if code == 429 else 60)
+        return False, None
+
     def _nano_call(self, operation, value, tools, kwargs):
         from app.voice.models import resolve_model
         active_id = kwargs.get('model') or self.get_active_api_model()
         active_spec = resolve_model(active_id)
         status, now = self._load_status(), time.time()
         failures = []
+        tried_azure = False
         if active_spec and active_spec['provider'] == 'azure' and not kwargs.get('_skip_azure'):
-            azure_pool = [c for c in self.api_keys_pool
-                          if c['type'] == 'azure' and now > status.get(c['id'], 0)]
-            for credential in azure_pool:
-                budget = current_budget.get()
-                if budget:
-                    receipt = budget()
-                    kwargs = {**kwargs, '_deadline': min(kwargs.get('_deadline', float('inf')), receipt['deadline'])}
-                try:
-                    if kwargs.get('_deadline'):
-                        remaining = kwargs['_deadline'] - time.time()
-                        if remaining <= 0:
-                            raise ModelUnavailable('Se agotó el plazo de inferencia; la solicitud conserva su estado.')
-                        kwargs = {**kwargs, '_timeout': min(60, remaining)}
-                    az_kwargs = {**kwargs, 'model': active_spec['id']}
-                    if operation == 'generate':
-                        return self._generate_azure(value, credential['key'], az_kwargs)
-                    result = self._complete_azure(value, tools, credential['key'], az_kwargs)
-                    result.setdefault('provider', 'azure')
-                    return result
-                except LLMContentRejected:
-                    raise
-                except Exception as exc:
-                    logger.warning('Azure model %s no disponible (%s); fallback a gemini-2.5-flash', active_spec['id'], type(exc).__name__)
-                    code = getattr(getattr(exc, 'response', None), 'status_code', None)
-                    failures.append({'profile': active_spec['id'], 'provider': 'azure', 'error_type': type(exc).__name__, 'http_status': code})
-                    self._mark_key_failed(credential['id'], 300 if code in {401, 403, 429} else 60)
+            tried_azure = True
+            ok, result = self._try_azure_call(operation, value, tools, kwargs, active_spec['id'], status, now, failures)
+            if ok:
+                return result
             # Fall back to Gemini Level 1 (default) cleanly.
+            logger.warning('Azure model %s falló; fallback a %s', active_spec['id'], DEFAULT_GEMINI_MODEL)
             kwargs = {**kwargs, 'model': DEFAULT_GEMINI_MODEL}
         elif active_spec and active_spec['provider'] == 'gemini' and not kwargs.get('model'):
             kwargs = {**kwargs, 'model': active_spec['id']}
@@ -252,16 +354,29 @@ class LLMManager:
             except LLMContentRejected:
                 rejected += 1
             except Exception as exc:
-                logger.warning('Nano no disponible (%s)', type(exc).__name__)
                 code = getattr(getattr(exc, 'response', None), 'status_code', None)
+                detail = f'HTTP {code}' if code else type(exc).__name__
+                logger.warning('Nano no disponible (%s)', detail)
                 failures.append({'profile': 'nano', 'provider': 'gemini', 'error_type': type(exc).__name__, 'http_status': code})
                 self._mark_key_failed(credential['id'], 300 if code in {401, 403, 429} else 60)
         if pool and rejected == len(pool):
             self._notify('La solicitud fue rechazada por el proveedor; no se ejecutó ninguna acción.')
             raise LLMContentRejected('Nano rechazo la solicitud; no se ejecuto ninguna accion.')
+        # Fallback Gemini -> Azure OpenAI (credit-backed) when Gemini is unavailable or in cooldown.
+        if not tried_azure and not kwargs.get('_skip_azure'):
+            fallback_model = self._azure_deployment()
+            has_azure = any(c['type'] == 'azure' and now > status.get(c['id'], 0) for c in self.api_keys_pool)
+            if has_azure:
+                logger.warning('Gemini no disponible o en cooldown; fallback a Azure (%s)', fallback_model)
+                ok, result = self._try_azure_call(operation, value, tools, kwargs, fallback_model, status, now, failures)
+                if ok:
+                    return result
         from app.voice.help import MODE_SELECTION_BUTTONS
         self._notify('Nano no está disponible. Elige un modo para continuar.', buttons=MODE_SELECTION_BUTTONS)
-        raise ModelUnavailable('Nano no responde. Elige el modelo al que deseas cambiar con /mode low, /mode mid o /mode high.', failures)
+        gcp_enabled = getattr(getattr(self, 'dolphin', None), 'gcp_profiles_enabled', True)
+        hint = ('Elige el modelo al que deseas cambiar con /mode low, /mode mid o /mode high.'
+                if gcp_enabled else 'Elige el modelo con /models.')
+        raise ModelUnavailable(f'Nano no responde. {hint}', failures)
 
     def probe_nano(self, deadline=None):
         from contextlib import nullcontext
@@ -431,18 +546,35 @@ class LLMManager:
         return self._openai_turn(response.choices[0].message)
 
     def _complete_azure(self, messages, tools, key, kwargs):
-        from openai import AzureOpenAI
-        endpoint = self.secrets.get('AZURE_OPENAI_ENDPOINT') if self.secrets else os.getenv('AZURE_OPENAI_ENDPOINT')
-        deployment = kwargs.get('model') or (self.secrets.get('AZURE_OPENAI_DEPLOYMENT') if self.secrets else os.getenv('AZURE_OPENAI_DEPLOYMENT'))
+        secrets = getattr(self, 'secrets', None)
+        endpoint = (secrets.get('AZURE_OPENAI_ENDPOINT') if secrets else None) or os.getenv('AZURE_OPENAI_ENDPOINT')
+        deployment = kwargs.get('model') or self._azure_deployment()
         if not endpoint or not deployment:
             raise ValueError('Azure tool calling is not configured')
-        api_version = (self.secrets.get('AZURE_OPENAI_API_VERSION') if self.secrets else None) or os.getenv('AZURE_OPENAI_API_VERSION', '2025-01-01-preview')
-        client = AzureOpenAI(api_key=key, api_version=api_version,
-                             azure_endpoint=endpoint, timeout=kwargs.get('_timeout', 60), max_retries=0)
-        response = client.chat.completions.create(
-            model=deployment, messages=self._openai_messages(messages), tools=tools or None,
-            max_completion_tokens=8192)
-        return self._openai_turn(response.choices[0].message)
+        url = f"{endpoint.rstrip('/')}/openai/v1/responses"
+        payload = {
+            'model': deployment,
+            'input': self._responses_input(messages),
+            'max_output_tokens': 16384,
+        }
+        effort = self._azure_reasoning_effort(deployment, kwargs)
+        if effort:
+            payload['reasoning'] = {'effort': effort}
+        if tools:
+            payload['tools'] = self._responses_tools(tools)
+        timeout = max(5, min(120, float(kwargs.get('_timeout', 60))))
+        resp = requests.post(
+            url,
+            headers={'api-key': key, 'Content-Type': 'application/json'},
+            json=payload,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        content, calls = self._parse_responses_output(data)
+        if hasattr(self, '_response_meta'):
+            self._response_meta.set({'provider': 'azure', 'model': deployment, 'reasoning_effort': effort})
+        return {'content': content, 'tool_calls': calls, 'provider': 'azure', 'model': deployment}
 
     @staticmethod
     def _gemini_contents(messages):
@@ -508,10 +640,27 @@ class LLMManager:
                 models_to_try.append(fallback_m)
 
         response = None
+        last_exc = None
+        retryable_statuses = {404, 429, 500, 502, 503, 504}
+        from app.voice.models import resolve_model
         for m in models_to_try:
+            attempt_payload = dict(payload, generationConfig=dict(payload['generationConfig']))
+            spec = resolve_model(m)
+            if spec and spec.get('thinking_config'):
+                attempt_payload['generationConfig']['thinkingConfig'] = dict(spec['thinking_config'])
+            attempt_timeout = min(kwargs.get('_timeout', 60), 15 if m in {'gemini-3.8-flash', 'gemma-4-31b-it'} else 60)
             url = f'https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}'
-            response = requests.post(url, json=payload, timeout=kwargs.get('_timeout', 60))
-            if response.status_code == 429 and 'free_tier_requests' in response.text:
+            try:
+                response = requests.post(url, json=attempt_payload, timeout=attempt_timeout)
+            except requests.Timeout as exc:
+                last_exc = exc
+                logger.warning('Gemini %s timeout (%.0fs); probando alternativa', m, attempt_timeout)
+                continue
+            if response.status_code == 400 and 'thinkingConfig' in attempt_payload['generationConfig'] and 'thinking' in response.text.lower():
+                attempt_payload['generationConfig'].pop('thinkingConfig', None)
+                response = requests.post(url, json=attempt_payload, timeout=attempt_timeout)
+            if response.status_code in retryable_statuses:
+                logger.warning('Gemini %s respondió HTTP %s; probando alternativa', m, response.status_code)
                 continue
             response.raise_for_status()
             model = m
@@ -519,6 +668,8 @@ class LLMManager:
         if response is None or not response.ok:
             if response is not None:
                 response.raise_for_status()
+            if last_exc is not None:
+                raise last_exc
             raise ValueError('Gemini no respondió')
         candidates = response.json().get('candidates') or []
 
@@ -670,20 +821,41 @@ class LLMManager:
                 models_to_try.append(m_candidate)
 
         response = None
+        last_exc = None
+        selected_model = model_name
+        retryable_statuses = {404, 429, 500, 502, 503, 504}
+        from app.voice.models import resolve_model
         for m in models_to_try:
+            attempt_payload = dict(payload, generationConfig=dict(payload.get('generationConfig', {})))
+            spec = resolve_model(m)
+            if spec and spec.get('thinking_config'):
+                attempt_payload['generationConfig']['thinkingConfig'] = dict(spec['thinking_config'])
+            attempt_timeout = min(kwargs.get('_timeout', 60), 15 if m in {'gemini-3.8-flash', 'gemma-4-31b-it'} else 60)
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
-            response = requests.post(url, json=payload, headers=headers, timeout=kwargs.get("_timeout", 60))
-            if response.status_code == 429 and 'free_tier_requests' in response.text:
+            try:
+                response = requests.post(url, json=attempt_payload, headers=headers, timeout=attempt_timeout)
+            except requests.Timeout as exc:
+                last_exc = exc
+                logger.warning('Gemini %s timeout (%.0fs); probando alternativa', m, attempt_timeout)
+                continue
+            if response.status_code == 400 and 'thinkingConfig' in attempt_payload['generationConfig'] and 'thinking' in response.text.lower():
+                attempt_payload['generationConfig'].pop('thinkingConfig', None)
+                response = requests.post(url, json=attempt_payload, headers=headers, timeout=attempt_timeout)
+            if response.status_code in retryable_statuses:
+                logger.warning('Gemini %s respondió HTTP %s; probando alternativa', m, response.status_code)
                 continue
             response.raise_for_status()
+            selected_model = m
             break
         if response is None or not response.ok:
             if response is not None:
                 response.raise_for_status()
+            if last_exc is not None:
+                raise last_exc
             raise ValueError('Gemini no respondió')
         data = response.json()
         if hasattr(self, '_response_meta'):
-            self._response_meta.set({'provider': 'gemini', 'model': data.get('modelVersion', m)})
+            self._response_meta.set({'provider': 'gemini', 'model': data.get('modelVersion', selected_model)})
 
         candidates = data.get("candidates") or []
         if not candidates:
@@ -700,43 +872,51 @@ class LLMManager:
         return parts[0]["text"].strip()
 
     def _generate_azure(self, prompt: str, key: str, kwargs: Dict) -> str:
-        endpoint = (self.secrets.get("AZURE_OPENAI_ENDPOINT") if self.secrets else os.getenv("AZURE_OPENAI_ENDPOINT"))
-        deployment = kwargs.get("model") or (self.secrets.get("AZURE_OPENAI_DEPLOYMENT") if self.secrets else os.getenv("AZURE_OPENAI_DEPLOYMENT"))
-        api_version = (self.secrets.get("AZURE_OPENAI_API_VERSION") if self.secrets else None) or os.getenv("AZURE_OPENAI_API_VERSION", "2025-01-01-preview")
-        
+        secrets = getattr(self, 'secrets', None)
+        endpoint = (secrets.get("AZURE_OPENAI_ENDPOINT") if secrets else None) or os.getenv("AZURE_OPENAI_ENDPOINT")
+        deployment = kwargs.get("model") or self._azure_deployment()
         if not endpoint or not deployment:
             raise ValueError("Falta configurar AZURE_OPENAI_ENDPOINT o AZURE_OPENAI_DEPLOYMENT.")
-            
-        try:
-            from openai import AzureOpenAI
-            client = AzureOpenAI(
-                api_key=key,
-                api_version=api_version,
-                azure_endpoint=endpoint, timeout=kwargs.get("_timeout", 60), max_retries=0
-            )
-            
-            call_kwargs = {
-                "model": deployment,
-                "messages": [{"role": "user", "content": prompt}],
-                "max_completion_tokens": 8192,
-            }
-            if kwargs.get("response_format"):
-                call_kwargs["response_format"] = kwargs["response_format"]
-                
-            response = client.chat.completions.create(**call_kwargs)
-            return (response.choices[0].message.content or "").strip()
-        except ImportError:
-            url = f"{endpoint.rstrip('/')}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
-            headers = {"api-key": key, "Content-Type": "application/json"}
-            payload = {
-                "messages": [{"role": "user", "content": prompt}],
-                "max_completion_tokens": 8192,
-            }
-            if kwargs.get("response_format"):
-                payload["response_format"] = kwargs["response_format"]
-            resp = requests.post(url, json=payload, headers=headers, timeout=kwargs.get("_timeout", 60))
-            resp.raise_for_status()
-            return (resp.json()["choices"][0]["message"].get("content") or "").strip()
+
+        rf = kwargs.get("response_format")
+        wants_json = isinstance(rf, dict) and rf.get("type") == "json_object"
+        user_text = str(prompt)
+        if wants_json and 'json' not in user_text.lower():
+            user_text = f"Responde únicamente en JSON válido.\n{user_text}"
+
+        messages = []
+        if kwargs.get('system_instruction'):
+            system = kwargs['system_instruction']
+            if kwargs.get('response_schema'):
+                system += '\nEsquema JSON: ' + json.dumps(kwargs['response_schema'], ensure_ascii=False)
+            messages.append({"role": "developer", "content": system})
+        elif kwargs.get('response_schema'):
+            messages.append({"role": "developer", "content": 'Esquema JSON: ' + json.dumps(kwargs['response_schema'], ensure_ascii=False)})
+        messages.append({"role": "user", "content": user_text})
+
+        url = f"{endpoint.rstrip('/')}/openai/v1/responses"
+        payload = {
+            "model": deployment,
+            "input": messages,
+            "max_output_tokens": 16384,
+        }
+        effort = self._azure_reasoning_effort(deployment, kwargs)
+        if effort:
+            payload["reasoning"] = {"effort": effort}
+        if wants_json:
+            payload["text"] = {"format": {"type": "json_object"}}
+        timeout = max(5, min(120, float(kwargs.get("_timeout", 60))))
+        resp = requests.post(
+            url,
+            headers={"api-key": key, "Content-Type": "application/json"},
+            json=payload,
+            timeout=timeout,
+        )
+        resp.raise_for_status()
+        text, _ = self._parse_responses_output(resp.json())
+        if hasattr(self, '_response_meta'):
+            self._response_meta.set({'provider': 'azure', 'model': deployment, 'reasoning_effort': effort})
+        return text
 
     def _generate_openai(self, prompt: str, key: str, kwargs: Dict) -> str:
         try:

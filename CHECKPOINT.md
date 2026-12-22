@@ -1,5 +1,31 @@
 # CHECKPOINT - PROYECTO KHAI
 
+## Razonamiento Máximo (`gpt-6-sol` `xhigh`), Prueba E2E `current-weather-openweather` (`.001` → `.002`) y Skill `mcp-readonly` — 22 de diciembre de 2026
+
+- **Azure Responses API (`/openai/v1/responses`) y 5 Niveles con Razonamiento:**
+  - `llm_gateway.py`: migrados `_generate_azure` y `_complete_azure` a `/openai/v1/responses` con `reasoning: {"effort": ...}` y `max_output_tokens: 16384` (resolviendo `HTTP 400` de `gpt-6-sol` con `tools`), fallback escalonado `gpt-6-sol` → `gpt-6.1-terra` → Gemini, y fallback bidireccional Gemini ↔ Azure.
+  - `models.py`: Nivel 1 (`gemini-2.5-flash`, `thinkingBudget: -1`), Nivel 2 (`gpt-6-luna`, `medium`), Nivel 3 (`gemini-3.8-flash`, `thinkingLevel: HIGH` con rotación ante `Timeout`/`503`), Nivel 4 (`gpt-6.1-terra`, `high`), Nivel 5 (`gpt-6-sol`, `xhigh`, **ACTIVO** en `vm-carlosperales`).
+- **Memoria evolutiva sin hardcoding:** eliminados `"city": "Santiago"`, `"country": "Chile"` y `"units": "metric"` de `DEFAULT_USER_PROFILE` (`memory.py`) y conectados `memory=self.memory` en `ActionPlanner` (`bootstrap.py`). `_sync_inline_preferences` (`mind.py`) ahora también captura `units` (`metric`/`imperial`).
+- **Bugs reales detectados y corregidos durante la prueba E2E:**
+  1. `Coordinator._setup_service` no propagaba `requested_provider`/`requested_capability` a `Hand.describe_service` (hacía investigar `open-meteo` cuando el usuario pidió `openweather`).
+  2. `AgentLoop` calculaba el fingerprint de error solo con el JSON del error sin incluir herramienta ni argumentos (falsos `AgentExhausted` ante dos `web_search` distintas sin resultados).
+  3. `Hand.describe()` omitía `capability`, `provider` y `aliases` en la rama `if planned:`.
+  4. `Hand.generate()` y `check_python` (`primitives.py`) no advertían sobre builtins prohibidos por Pixy (`getattr`, `setattr`, `compile`, `__import__`, `eval`, `exec`), no exponían los `parameters` del descriptor aprobado ni los descriptores ya aprobados del proveedor (evita elegir `v3_0` one-call pagada sobre `v2_5`), y no exigían salida JSON `{ "resultado": ... }` ni parametrización genérica por ciudad.
+  5. `Recovery.design()` (`evolve_skill`) ahora extrae `version_id`/`artifact_hash` desde `recipe_receipts` cuando aplica.
+- **Evidencia E2E en `vm-carlosperales` (`khai_core`):**
+  - Estado previo `clima-santiago-openweather` y `OPENWEATHER_API_KEY` eliminados; preferencias de ciudad/unidades vaciadas.
+  - Khai preguntó la ciudad (`"Claro. ¿De qué ciudad quieres ver el clima?"`), guardó `Santiago` y `units: metric`, respetó neutralidad de proveedor, Pixy pidió la clave con `/api` (`secret_58b0e7f3311b4df68c83749b95a9819c`), creó `current-weather-openweather` `.001` y devolvió `27,6 °C` en Santiago.
+  - Evolución `.001` → `.002` verificada en vivo en Celsius y JSON: Santiago (`27,6 °C`, sensación `27,4 °C`, humedad `41 %`, viento `2,6 m/s`) y Valparaíso (`29,7 °C`, sensación `28,8 °C`, humedad `34 %`, viento `5,1 m/s`).
+- **Transporte MCP Streamable HTTP Solo Lectura y `mcp-readonly` (`.001`):**
+  - `service_registry.py` acepta `text/event-stream`; `external_gateway.py` agrega guardia JSON-RPC de solo lectura, `MCP-Protocol-Version: 2025-03-26`, caché en memoria `Mcp-Session-Id`, manejo de `202`/`204` y parseo SSE acotado.
+  - `config/service_templates.json` incorpora plantilla `mcp_readonly`.
+  - Skill `skills/mcp-readonly/` (`# MODE: SAFE`) con bloqueo *fail-closed* (exige `annotations.readOnlyHint == True` y descarta `destructiveHint == True` y verbos mutadores), activada en `khai_core` (`9ac80f3c`, `.001`, `active`).
+- **Heart (`ReviewRejected` y contratos JSON) y Personalidad Natural:**
+  - `app/heart/recovery.py`: `Recovery.classify_cause` ahora clasifica `ReviewRejected` / `Referencia prohibida` / `stage == 'skill_review'` y `Recipe step did not return a JSON object` como `syntax_or_code`, permitiendo que Heart genere `remediate_task:<task_id>` en vez de quedar en `unknown` sin plan.
+  - `data/mind/identity.yaml` y `app/mind/memory.py`: `<CORE_RULES>` y `<PERSONALITY>` alineados con el estilo directo, honesto y cercano de `PML/AGENTS.md`, evitando respuestas rígidas o que reciten reglas internas.
+  - Verificación en `khai_core`: diagnóstico rápido `ok`, `remediate_task` generado correctamente y respuestas naturales confirmadas en vivo (`test_heart`, `test_pixy`, `test_human_interface`: `102 passed, 18 subtests passed`).
+- **Suites locales:** `445 passed, 39 subtests passed` (`96.00s`) + `test_mcp_readonly.py` (`5 passed`) y `test_hand.py` / `test_pixy.py` (`93 passed, 13 subtests passed`).
+
 ## Reactivación, TLS renovado, Hardening y Catálogo `/models` — 22 de diciembre de 2026
 
 - **TLS/Certbot reparado (P0):** Se instaló `python3-certbot-nginx` en `vm-carlosperales`, se renovó `carlosperales.dev` hasta el **22 de marzo de 2027** y se creó `/etc/letsencrypt/renewal-hooks/deploy/khai-cert-sync.sh` para sincronizar certificados a `/opt/khai/data/certs/` y reiniciar `khai_core` automáticamente.

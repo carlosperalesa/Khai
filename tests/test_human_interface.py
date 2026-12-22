@@ -71,13 +71,14 @@ class HumanInterfaceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmpdir:
             mem = MemoryEngine(data_dir=tmpdir, db_path=f"{tmpdir}/test_control.sqlite3")
             prof = mem.get_user_profile()
-            self.assertEqual(prof["city"], "Santiago")
+            self.assertNotIn("city", prof)
+            self.assertNotIn("units", prof)
             self.assertEqual(prof["language"], "es")
-            self.assertEqual(prof["units"], "metric")
 
-            updated = mem.set_user_profile(city="Concepción")
+            updated = mem.set_user_profile(city="Concepción", units="metric")
             self.assertEqual(updated["city"], "Concepción")
             self.assertEqual(mem.get_user_profile()["city"], "Concepción")
+            self.assertEqual(mem.get_user_profile()["units"], "metric")
 
     def test_sync_inline_preferences(self):
         from app.mind.mind import _sync_inline_preferences

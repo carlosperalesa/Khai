@@ -160,7 +160,9 @@ class AgentLoop:
                     ok = False
                     result = {'ok': False, 'error_type': type(exc).__name__, 'error': str(exc)}
                 raw = _canonical(result)
-                fingerprint = None if ok else hashlib.sha256(raw.encode()).hexdigest()[:16]
+                fingerprint = None if ok else hashlib.sha256(
+                    _canonical({'tool': str(name), 'arguments': arguments, 'error': raw}).encode()
+                ).hexdigest()[:16]
                 with connection(self.db_path) as conn:
                     conn.execute('INSERT INTO agent_tool_calls VALUES (?,?,?,?,?,?,?,?,?)',
                                  (call_id, run_id, str(name), _canonical(arguments), raw, int(ok),

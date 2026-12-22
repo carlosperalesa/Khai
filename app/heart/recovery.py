@@ -242,9 +242,17 @@ class Recovery:
         if any(term in low for term in ('unfinished draft', 'already exists', 'borrador huérfano', 'borrador huerfano', 'draft collision')):
             return 'stale_draft_or_lock', err_str or 'Colisión con borrador huérfano o bloqueo residual en el espacio de trabajo'
 
-        # 6. Sintaxis o excepción en código de skill
-        if any(term in low for term in ('syntaxerror', 'indentationerror', 'nameerror', 'typeerror', 'attributeerror', 'zerodivisionerror', 'indexerror', 'keyerror')) or 'traceback (most recent call last)' in low or (returncode is not None and returncode != 0):
-            return 'syntax_or_code', err_str or f'Error de sintaxis o excepción durante la ejecución (código {returncode})'
+        # 6. Sintaxis, rechazo de revisión estática o contrato JSON/salida de skill
+        if (any(term in low for term in (
+                'syntaxerror', 'indentationerror', 'nameerror', 'typeerror', 'attributeerror',
+                'zerodivisionerror', 'indexerror', 'keyerror',
+                'reviewrejected', 'referencia prohibida', 'import prohibido',
+                'recipe step did not return a json object', 'did not match output schema'))
+                or (isinstance(failure_info, dict) and failure_info.get('stage') == 'skill_review')
+                or (isinstance(failure_info, dict) and failure_info.get('error_type') == 'ReviewRejected')
+                or 'traceback (most recent call last)' in low
+                or (returncode is not None and returncode != 0)):
+            return 'syntax_or_code', err_str or f'Error de sintaxis, revisión o contrato de salida (código {returncode})'
 
         # 7. Proveedor temporal
         if any(term in low for term in ('429 too many requests', '502 bad gateway', '503 service unavailable', '504 gateway timeout', 'retry-after', 'timeout', 'timed out', 'connection reset')):
@@ -909,10 +917,22 @@ class Recovery:
             }
             if action == 'evolve_skill':
                 observed = diagnosis.get('observed_task') or diagnosis.get('task') or {}
-                if observed.get('id') != tid or not all(observed.get(k) for k in ('skill_name', 'version_id', 'artifact_hash')):
+                skill_id = observed.get('skill_name')
+                version_id = observed.get('version_id')
+                art_hash = observed.get('skill_artifact_hash') or observed.get('artifact_hash')
+                if not all((skill_id, version_id, art_hash)) and observed.get('recipe_receipts'):
+                    last_receipt = observed['recipe_receipts'][-1]
+                    version_id = version_id or last_receipt.get('version_id')
+                    art_hash = art_hash or last_receipt.get('skill_artifact_hash') or last_receipt.get('artifact_hash')
+                    if not skill_id and version_id and getattr(self, 'hand', None) is not None:
+                        try:
+                            skill_id = self.hand.version(version_id).get('skill_name')
+                        except Exception:
+                            pass
+                if observed.get('id') != tid or not all((skill_id, version_id, art_hash)):
                     return None
-                plan['evolution'] = {'skill_id': observed['skill_name'], 'version_id': observed['version_id'],
-                    'artifact_hash': observed.get('skill_artifact_hash') or observed['artifact_hash'], 'requirements': instruction}
+                plan['evolution'] = {'skill_id': skill_id, 'version_id': version_id,
+                    'artifact_hash': art_hash, 'requirements': instruction}
             validate_plan(plan)
             if instruction:
                 summary = f"Aplicar remediación técnica: {instruction[:240]}"

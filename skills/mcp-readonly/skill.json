@@ -1,0 +1,44 @@
+{
+  "skill_id": "mcp-readonly",
+  "description": "Conector MCP Streamable HTTP estrictamente de solo lectura (descubrimiento, recursos y tools no destructivas) a través de Voice.",
+  "use_cases": [
+    "Descubrir herramientas y recursos disponibles en un servidor MCP en modo solo lectura",
+    "Leer eventos de calendario o consultar recursos mediante un servidor MCP aprobado en Voice"
+  ],
+  "capability": "mcp_read",
+  "provider": "mcp",
+  "aliases": ["mcp", "mcp-calendar", "calendario-mcp"],
+  "input_schema": {
+    "type": "object",
+    "properties": {
+      "action": {"type": "string"},
+      "service_id": {"type": "string"},
+      "operation": {"type": "string"},
+      "tool_name": {"type": "string"},
+      "arguments_json": {"type": "string"},
+      "resource_uri": {"type": "string"}
+    },
+    "required": ["action"],
+    "additionalProperties": false
+  },
+  "output_schema": {
+    "type": "object",
+    "properties": {
+      "service_id": {"type": "string"},
+      "action": {"type": "string"},
+      "read_only_verified": {"type": "boolean"},
+      "tools": {"type": "array"},
+      "blocked_write_tools": {"type": "array"},
+      "resources": {"type": "array"},
+      "tool_name": {"type": "string"},
+      "resource_uri": {"type": "string"},
+      "result": {"type": "object"}
+    },
+    "required": ["service_id", "action", "read_only_verified"],
+    "additionalProperties": false
+  },
+  "runtime": "SAFE",
+  "dependencies": [],
+  "services": [],
+  "verifier": {"kind": "owner_criterion"}
+}

@@ -18,6 +18,16 @@ def check_python(code):
         elif isinstance(node, ast.ImportFrom) and node.module:
             imports.add(node.module.split('.')[0])
     known = set(getattr(sys, 'stdlib_module_names', ())) | {'khai_gateway', 'khai_input', 'khai_documents', 'app'}
+    banned_builtins = {'__import__', 'getattr', 'setattr', 'compile', 'eval', 'exec'}
+    found_banned = sorted({
+        node.id for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id in banned_builtins
+    })
+    if found_banned:
+        return {'valid': False, 'imports': sorted(imports),
+                'external_imports': sorted(imports - known),
+                'banned_references': found_banned,
+                'error': 'Referencias prohibidas por Pixy: ' + ', '.join(found_banned)}
     return {'valid': True, 'imports': sorted(imports),
             'external_imports': sorted(imports - known),
             'note': 'Static check only; imports and runtime behavior are not verified.'}

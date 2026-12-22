@@ -9,6 +9,8 @@ MODEL_CATALOG = [
         'provider': 'gemini',
         'tier': 'Base',
         'cost': '$0 (AI Studio Free Tier)',
+        'thinking_config': {'thinkingBudget': -1},
+        'reasoning_label': 'thinking dinámico',
         'summary': 'Chat diario (<1s), búsquedas y tareas simples.',
     },
     {
@@ -17,15 +19,19 @@ MODEL_CATALOG = [
         'provider': 'azure',
         'tier': 'Ligero+',
         'cost': 'Crédito Azure ($0.10/$0.50 por 1M)',
+        'reasoning_effort': 'medium',
+        'reasoning_label': 'effort: medium',
         'summary': 'Rápido y económico; respaldo si Gemini satura o rechaza.',
     },
     {
         'level': 3,
-        'id': 'gemma-4-31b-it',
+        'id': 'gemini-3.8-flash',
         'provider': 'gemini',
         'tier': 'Intermedio',
         'cost': '$0 (AI Studio Free Tier)',
-        'summary': 'Open-weights 256K ctx; razonamiento sin gastar crédito Azure.',
+        'thinking_config': {'thinkingLevel': 'HIGH'},
+        'reasoning_label': 'thinking: HIGH',
+        'summary': 'Razonamiento alto gratuito; respaldo automático a gemma-4-31b-it y gemini-2.5-flash.',
     },
     {
         'level': 4,
@@ -33,6 +39,8 @@ MODEL_CATALOG = [
         'provider': 'azure',
         'tier': 'Potente',
         'cost': 'Crédito Azure ($1.00/$5.00 por 1M)',
+        'reasoning_effort': 'high',
+        'reasoning_label': 'effort: high',
         'summary': 'Creación y evolución de skills (Hand) y recetas multi-paso.',
     },
     {
@@ -41,7 +49,9 @@ MODEL_CATALOG = [
         'provider': 'azure',
         'tier': 'Máximo',
         'cost': 'Crédito Azure ($2.00/$10.00 por 1M)',
-        'summary': 'Razonamiento profundo, arquitectura y autopsias complejas (Heart).',
+        'reasoning_effort': 'xhigh',
+        'reasoning_label': 'effort: xhigh',
+        'summary': 'Razonamiento máximo, arquitectura, Hand y autopsias complejas (Heart).',
     },
 ]
 
@@ -66,9 +76,10 @@ def format_models_menu(active_id: str = DEFAULT_MODEL_ID):
     buttons = []
     for m in MODEL_CATALOG:
         marker = ' [ACTIVO]' if m['id'].casefold() == active_key else ''
+        reasoning = f" | {m['reasoning_label']}" if m.get('reasoning_label') else ''
         lines.append(
             f"{m['level']}. Nivel {m['level']} ({m['tier']}) — {m['id']}{marker}\n"
-            f"   {m['cost']} | {m['summary']}"
+            f"   {m['cost']}{reasoning} | {m['summary']}"
         )
         btn_label = f"{'✓ ' if marker else ''}N{m['level']} · {m['id']}"[:32]
         buttons.append([{'label': btn_label, 'value': f"/models {m['level']}"}])

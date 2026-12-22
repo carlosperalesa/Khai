@@ -66,7 +66,7 @@ def validate_descriptor(spec):
     if len(set(spec['parameters'])) != len(spec['parameters']):
         raise ValueError('Duplicate service parameters')
     if not isinstance(spec['content_types'], list) or not spec['content_types'] or any(
-            mime not in {'application/json', 'text/plain'} for mime in spec['content_types']):
+            mime not in {'application/json', 'text/plain', 'text/event-stream'} for mime in spec['content_types']):
         raise ValueError('Unsupported service response type')
     if (type(spec['max_bytes']) is not int or not 1 <= spec['max_bytes'] <= 2 * 1024 * 1024
             or type(spec['per_minute']) is not int or not 1 <= spec['per_minute'] <= 60
