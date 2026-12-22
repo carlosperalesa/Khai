@@ -279,7 +279,7 @@ def _command(manager, source, text):
         return {'text': HELP_TEXT, 'buttons': HELP_BUTTONS}
     if name in {'/models', '/models?', '/model', '/model?'}:
         llm = getattr(manager, 'llm', None)
-        gateway = getattr(llm, 'gateway', None) or llm
+        gateway = getattr(llm, '_gateway', None) or getattr(llm, 'gateway', None) or llm
         active = gateway.get_active_api_model() if hasattr(gateway, 'get_active_api_model') else 'gemini-2.5-flash'
         arg = '?' if name.endswith('?') else (parts[1].strip() if len(parts) >= 2 else '?')
         if arg in {'?', 'list', 'listar', ''}:

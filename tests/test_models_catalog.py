@@ -44,7 +44,8 @@ def test_models_command_switches_active_model(tmp_path):
     secrets = {'GEMINI_API_KEY': 'test-g', 'AZURE_OPENAI_API_KEY': 'test-a'}
     gw = LLMManager(config_dir=str(tmp_path), data_dir=str(tmp_path / 'data'),
                     secrets=secrets, provider_db=str(tmp_path / 'diag.sqlite3'))
-    manager = SimpleNamespace(llm=gw, coordinator=SimpleNamespace())
+    brain_wrapper = SimpleNamespace(_gateway=gw)
+    manager = SimpleNamespace(llm=brain_wrapper, coordinator=SimpleNamespace())
 
     listing = command(manager, 'telegram:1', '/models')
     assert isinstance(listing, dict)
