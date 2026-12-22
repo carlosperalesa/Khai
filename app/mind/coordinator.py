@@ -2796,8 +2796,27 @@ class Coordinator:
                         expected_version=credential['version'])
                     self.store.update(tid, expected={'READY'}, state='WAITING_SECRET',
                                       secret_request_id=request['request_id'])
-                    self.notify(f"{tid}: el servicio {ref['service_id']} requiere una credencial. "
-                                f"En chat privado: {request['instruction']}")
+                    oauth = getattr(self.manager, 'oauth', None)
+                    oauth_key, _ = oauth.provider_for_env_key(key) if oauth is not None else (None, None)
+                    if oauth_key:
+                        session = oauth.start_session(
+                            oauth_key, owner, owner, secret_request_id=request['request_id']
+                        )
+                        if session['ready']:
+                            self.notify(
+                                f"{tid}: el servicio {ref['service_id']} requiere iniciar sesión con {session['label']}.\n"
+                                f"Abre este enlace de un solo uso (10 min): {session['url']}\n"
+                                f"(También puedes ingresar `{key}` manualmente en chat privado con /api <valor>)."
+                            )
+                        else:
+                            self.notify(
+                                f"{tid}: el servicio {ref['service_id']} requiere `{key}`.\n"
+                                f"{session['instructions']}\n"
+                                f"Si ya tienes un token temporal, puedes enviarlo en chat privado: {request['instruction']}"
+                            )
+                    else:
+                        self.notify(f"{tid}: el servicio {ref['service_id']} requiere la credencial `{key}`. "
+                                    f"En chat privado: {request['instruction']}")
                     return
             if hasattr(self.manager, 'hand') and task.get('version_id'):
                 version = self.manager.hand.version(task['version_id'])

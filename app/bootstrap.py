@@ -23,6 +23,7 @@ from app.pixy.authorization import AuthorizationStore
 from app.heart.recovery import Recovery
 from app.voice.runtime.recovery_runtime import ProxyRecoveryExecutor
 from app.voice.secrets import Secrets, SecretCaptureService, CredentialStatusPort
+from app.voice.oauth import OAuthManager
 from app.voice.mailbox import VoiceMailbox
 from app.voice.gateway.llm_gateway import LLMManager
 from app.mind.brain import Brain, ModelController, DolphinController
@@ -55,6 +56,7 @@ class ModuleManager:
         self.authorizations = self.control.authorizations
         self.recovery_executor = ProxyRecoveryExecutor()
         self.secrets = Secrets(self.data_dir)
+        self.oauth = OAuthManager(config_dir, self.secrets, self.data_dir/'voice'/'voice.sqlite3')
         self.voice_credentials = CredentialStatusPort(self.secrets)
         self.secret_port = self.control.voice_secrets
         self.secret_capture = SecretCaptureService(self.secrets, self.secret_port)
@@ -83,7 +85,7 @@ class ModuleManager:
         self.hand.manager = self
         self.gateway = ExternalGateway(Path(config_dir)/'gateways.yaml',self.secrets,self.events,
                                        self.data_dir/'voice'/'voice.sqlite3',registry=self.voice_services,
-                                       execution_authority=self.control.voice_execution)
+                                       execution_authority=self.control.voice_execution,oauth=self.oauth)
         self.gateway.journal = self.journal
         encoder = None
         backend, model = os.getenv('KHAI_EMBED_BACKEND'), os.getenv('KHAI_EMBED_MODEL')

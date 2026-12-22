@@ -24,6 +24,11 @@
   - `app/heart/recovery.py`: `Recovery.classify_cause` ahora clasifica `ReviewRejected` / `Referencia prohibida` / `stage == 'skill_review'` y `Recipe step did not return a JSON object` como `syntax_or_code`, permitiendo que Heart genere `remediate_task:<task_id>` en vez de quedar en `unknown` sin plan.
   - `data/mind/identity.yaml` y `app/mind/memory.py`: `<CORE_RULES>` y `<PERSONALITY>` alineados con el estilo directo, honesto y cercano de `PML/AGENTS.md`, evitando respuestas rígidas o que reciten reglas internas.
   - Verificación en `khai_core`: diagnóstico rápido `ok`, `remediate_task` generado correctamente y respuestas naturales confirmadas en vivo (`test_heart`, `test_pixy`, `test_human_interface`: `102 passed, 18 subtests passed`).
+- **Portal OAuth 2.0 Genérico en `Voice` (`/connect`, PKCE + `refresh_token`):**
+  - Nuevos `config/oauth_providers.json` (Google Calendar, Gmail, Google Drive y Microsoft/Outlook Calendar en modo solo lectura) y `app/voice/oauth.py` (`OAuthManager` con PKCE `S256`, `state` de un solo uso y TTL de 10 min).
+  - Rutas HTTPS en `app/voice/voice.py` (`GET /oauth/start/{state}`, `GET /oauth/callback/{provider_group}`) y comando `/connect [servicio]`.
+  - Renovación automática de `access_token` vía `refresh_token` en `ExternalGateway` (`external_gateway.py`), enlace directo de login automático en `Coordinator` (`WAITING_SECRET`) y plantilla completa `google_calendar` en `config/service_templates.json`.
+  - Pruebas unitarias en `tests/test_oauth_portal.py` (`test_oauth_portal`, `test_voice`, `test_models_catalog`: `57 passed, 12 subtests passed`).
 - **Suites locales:** `445 passed, 39 subtests passed` (`96.00s`) + `test_mcp_readonly.py` (`5 passed`) y `test_hand.py` / `test_pixy.py` (`93 passed, 13 subtests passed`).
 
 ## Reactivación, TLS renovado, Hardening y Catálogo `/models` — 22 de diciembre de 2026

@@ -1,0 +1,77 @@
+{
+  "google_calendar": {
+    "provider_group": "google",
+    "label": "Google Calendar (solo lectura)",
+    "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+    "token_url": "https://oauth2.googleapis.com/token",
+    "client_id_env": "GOOGLE_OAUTH_CLIENT_ID",
+    "client_secret_env": "GOOGLE_OAUTH_CLIENT_SECRET",
+    "access_token_env": "GOOGLE_CALENDAR_ACCESS_TOKEN",
+    "refresh_token_env": "GOOGLE_CALENDAR_REFRESH_TOKEN",
+    "expires_at_env": "GOOGLE_CALENDAR_TOKEN_EXPIRES_AT",
+    "scopes": [
+      "https://www.googleapis.com/auth/calendar.readonly"
+    ],
+    "extra_auth_params": {
+      "access_type": "offline",
+      "prompt": "consent",
+      "include_granted_scopes": "true"
+    }
+  },
+  "google_gmail_readonly": {
+    "provider_group": "google",
+    "label": "Gmail (solo lectura)",
+    "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+    "token_url": "https://oauth2.googleapis.com/token",
+    "client_id_env": "GOOGLE_OAUTH_CLIENT_ID",
+    "client_secret_env": "GOOGLE_OAUTH_CLIENT_SECRET",
+    "access_token_env": "GOOGLE_GMAIL_ACCESS_TOKEN",
+    "refresh_token_env": "GOOGLE_GMAIL_REFRESH_TOKEN",
+    "expires_at_env": "GOOGLE_GMAIL_TOKEN_EXPIRES_AT",
+    "scopes": [
+      "https://www.googleapis.com/auth/gmail.readonly"
+    ],
+    "extra_auth_params": {
+      "access_type": "offline",
+      "prompt": "consent",
+      "include_granted_scopes": "true"
+    }
+  },
+  "google_drive_readonly": {
+    "provider_group": "google",
+    "label": "Google Drive (solo lectura)",
+    "authorize_url": "https://accounts.google.com/o/oauth2/v2/auth",
+    "token_url": "https://oauth2.googleapis.com/token",
+    "client_id_env": "GOOGLE_OAUTH_CLIENT_ID",
+    "client_secret_env": "GOOGLE_OAUTH_CLIENT_SECRET",
+    "access_token_env": "GOOGLE_DRIVE_ACCESS_TOKEN",
+    "refresh_token_env": "GOOGLE_DRIVE_REFRESH_TOKEN",
+    "expires_at_env": "GOOGLE_DRIVE_TOKEN_EXPIRES_AT",
+    "scopes": [
+      "https://www.googleapis.com/auth/drive.readonly"
+    ],
+    "extra_auth_params": {
+      "access_type": "offline",
+      "prompt": "consent",
+      "include_granted_scopes": "true"
+    }
+  },
+  "microsoft_calendar": {
+    "provider_group": "microsoft",
+    "label": "Microsoft / Outlook Calendar (solo lectura)",
+    "authorize_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    "client_id_env": "MICROSOFT_OAUTH_CLIENT_ID",
+    "client_secret_env": "MICROSOFT_OAUTH_CLIENT_SECRET",
+    "access_token_env": "MICROSOFT_CALENDAR_ACCESS_TOKEN",
+    "refresh_token_env": "MICROSOFT_CALENDAR_REFRESH_TOKEN",
+    "expires_at_env": "MICROSOFT_CALENDAR_TOKEN_EXPIRES_AT",
+    "scopes": [
+      "offline_access",
+      "Calendars.Read"
+    ],
+    "extra_auth_params": {
+      "prompt": "consent"
+    }
+  }
+}

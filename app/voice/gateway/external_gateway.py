@@ -80,11 +80,12 @@ class ExternalGateway:
     })
     _MCP_SESSION_TTL = 300.0
 
-    def __init__(self, policy_path, secrets, events=None, db=None, registry=None, execution_authority=None):
+    def __init__(self, policy_path, secrets, events=None, db=None, registry=None, execution_authority=None, oauth=None):
         path = Path(policy_path)
         self._static_services = (yaml.safe_load(path.read_text(encoding='utf-8')) or {}).get('services',{}) if path.exists() else {}
         self.registry = registry
         self.secrets, self.events = secrets, events
+        self.oauth = oauth
         self.calls = defaultdict(deque)
         self._mcp_sessions = {}
         self.db = db
@@ -400,7 +401,10 @@ class ExternalGateway:
             secret_key = spec.get('credential')
             value = None
             if secret_key:
-                value = self.secrets.get(secret_key)
+                if getattr(self, 'oauth', None) is not None:
+                    value = self.oauth.ensure_fresh_access_token(secret_key)
+                if not value:
+                    value = self.secrets.get(secret_key)
                 if not value:
                     raise PermissionError('Provider credential unavailable')
                 header = spec.get('credential_header','Authorization')

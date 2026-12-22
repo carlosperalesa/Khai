@@ -9,6 +9,7 @@ import uuid
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from app.bootstrap import ModuleManager
 from app.mind.coordinator import Coordinator, _typing_loop
@@ -154,6 +155,7 @@ def urgent_command(text):
     name = _command_name(text)
     return name in {'/cancel', '/stop', '/health', '/restart', '/mode', '/m', '/mode?', '/m?',
                     '/models', '/models?', '/model', '/model?',
+                    '/connect', '/connect?',
                     '/chats', '/c', '/new', '/clear', '/delete', '/rename', '/r',
                     'y', 'yes', 'sí', 'si', 'n', 'no'}
 
@@ -292,6 +294,28 @@ def _command(manager, source, text):
             gateway.set_active_api_model(spec['id'])
         return (f"Modelo activo: Nivel {spec['level']} ({spec['tier']}) — {spec['id']}\n"
                 f"{spec['cost']} | {spec['summary']}")
+    if name in {'/connect', '/connect?'}:
+        oauth = getattr(manager, 'oauth', None)
+        if oauth is None:
+            return 'El portal OAuth no está habilitado en este entorno.'
+        arg = '?' if name.endswith('?') else (parts[1].strip().lower() if len(parts) >= 2 else '?')
+        if arg in {'?', 'list', 'listar', ''}:
+            return oauth.format_connect_menu()
+        owner_id = str(getattr(getattr(manager, 'telegram', None), 'user_id', 'owner'))
+        turn = current_turn.get() or (c.conversations.turn(source) if hasattr(c, 'conversations') else None) or {}
+        chat_id = str(turn.get('chat_id') or owner_id)
+        try:
+            session = oauth.start_session(arg, owner_id, chat_id)
+        except ValueError as exc:
+            menu = oauth.format_connect_menu()
+            return {'text': f"{exc}\n\n{menu['text']}", 'buttons': menu['buttons']}
+        if not session['ready']:
+            return session['instructions']
+        return (
+            f"Abre este enlace de un solo uso (válido por 10 min) para conectar {session['label']}:\n"
+            f"{session['url']}\n\n"
+            "Inicia sesión en la pantalla oficial del proveedor; Voice guardará los tokens de forma privada."
+        )
     if name in {'/mode', '/m', '/mode?', '/m?'}:
         ctrl = getattr(manager, 'brain', None) or getattr(manager, 'dolphin', None) or getattr(manager, 'llm', None)
         if ctrl is None or not hasattr(ctrl, 'set_mode'):
@@ -439,6 +463,71 @@ def _command(manager, source, text):
 @app.get('/health')
 async def health():
     return {'status': 'ok'}
+
+
+def _oauth_html(title: str, body: str, status_code: int = 200) -> HTMLResponse:
+    import html as _html
+    safe_title = _html.escape(title)
+    safe_body = _html.escape(body)
+    page = (
+        "<!doctype html><html lang='es'><head><meta charset='utf-8'>"
+        "<meta name='viewport' content='width=device-width,initial-scale=1'>"
+        f"<title>{safe_title}</title>"
+        "<style>body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#e2e8f0;"
+        "display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:1rem;}"
+        ".card{max-width:480px;background:#1e293b;border:1px solid #334155;border-radius:14px;padding:1.5rem 1.75rem;}"
+        "h1{margin:0 0 .75rem;font-size:1.25rem;}p{margin:0;line-height:1.5;color:#cbd5e1;}</style>"
+        f"</head><body><div class='card'><h1>{safe_title}</h1><p>{safe_body}</p></div></body></html>"
+    )
+    return HTMLResponse(content=page, status_code=status_code)
+
+
+@app.get('/oauth/start/{state}')
+async def oauth_start(state: str, request: Request):
+    manager = getattr(request.app.state, 'manager', None)
+    oauth = getattr(manager, 'oauth', None)
+    if oauth is None:
+        return _oauth_html('OAuth no disponible', 'El portal OAuth de Voice no está activo.', 503)
+    try:
+        target = await asyncio.to_thread(oauth.build_authorize_redirect, state)
+        return RedirectResponse(url=target, status_code=302)
+    except (PermissionError, ValueError) as exc:
+        return _oauth_html('Enlace no válido', str(exc), 400)
+
+
+@app.get('/oauth/callback/{provider_group}')
+async def oauth_callback(provider_group: str, request: Request, code: str = None, state: str = None, error: str = None):
+    manager = getattr(request.app.state, 'manager', None)
+    oauth = getattr(manager, 'oauth', None)
+    if oauth is None:
+        return _oauth_html('OAuth no disponible', 'El portal OAuth de Voice no está activo.', 503)
+    try:
+        result = await asyncio.to_thread(oauth.handle_callback, provider_group, code, state, error)
+    except (PermissionError, ValueError) as exc:
+        return _oauth_html('Autorización no completada', str(exc), 400)
+    except Exception as exc:
+        logger.warning('Error en callback OAuth (%s): %s', provider_group, type(exc).__name__)
+        return _oauth_html('Error al conectar', 'No se pudo completar el intercambio OAuth con el proveedor. Intenta generar un nuevo enlace con /connect.', 502)
+
+    req_id = result.get('secret_request_id')
+    if req_id and getattr(manager, 'secret_port', None) is not None:
+        try:
+            await asyncio.to_thread(manager.secret_port.complete, req_id, 'oauth_' + uuid.uuid4().hex)
+        except Exception as exc:
+            logger.warning('No se pudo cerrar secret_request %s tras OAuth: %s', req_id, type(exc).__name__)
+
+    if getattr(manager, 'coordinator', None) is not None:
+        msg = (
+            f"Conexión OAuth completada para {result['label']}. "
+            + ("Renovación automática activa (refresh_token guardado en Voice)."
+               if result.get('has_refresh_token')
+               else "Token guardado en Voice.")
+        )
+        try:
+            await asyncio.to_thread(manager.coordinator.notify, msg)
+        except Exception:
+            pass
+    return _oauth_html('Conexión completada', f"{result['label']} quedó conectado en Khai. Ya puedes cerrar esta ventana y volver a Telegram.", 200)
 
 
 @app.post('/webhook')
