@@ -1,5 +1,21 @@
 # Khai
 
+## Estado operativo vigente — 22 de diciembre de 2026
+
+KHAI opera en **Azure (`vm-carlosperales`, `Standard_B2ats_v2` Free Tier, `chilecentral`)** con inferencia multi-modelo vía **`/models`** (costo \$0 de bolsillo: Google AI Studio Free Tier + Azure OpenAI `khai-students-luna-0515` cubierto por créditos **Azure for Students**). Los perfiles GCP Spot (`low`/`mid`/`high`) permanecen deshabilitados (`KHAI_GCP_PROFILES_ENABLED=false`) tras la eliminación de discos de noviembre.
+
+- **Certificado TLS (`carlosperales.dev`):** renovado hasta el **22 de marzo de 2027** con hook automático de despliegue (`/etc/letsencrypt/renewal-hooks/deploy/khai-cert-sync.sh`).
+- **Seguridad `:8443`:** documentación automática de FastAPI (`/openapi.json`, `/docs`, `/redoc`) deshabilitada públicamente y puerto interno `:8000` ligado a `127.0.0.1`.
+- **Catálogo `/models` (ordenado por potencia):**
+  1. Nivel 1 (Base, default): `gemini-2.5-flash` (Google AI Studio Free Tier).
+  2. Nivel 2 (Ligero+): `gpt-6-luna` (Azure OpenAI).
+  3. Nivel 3 (Intermedio): `gemma-4-31b-it` (Google AI Studio Free Tier).
+  4. Nivel 4 (Potente): `gpt-6.1-terra` (Azure OpenAI).
+  5. Nivel 5 (Máximo): `gpt-6-sol` (Azure OpenAI).
+- **Backlog:** auto-routing en `Brain` por complejidad de tarea y evaluación de proveedor GPU *pay-per-use* (RunPod / Vast.ai / Modal) para texto e imágenes privadas.
+
+---
+
 La reparación del 4 de noviembre incorpora decisiones activadas tras la entrega, verificación de objetivos con estado indeterminado, diagnósticos tipados y procedencia de habilidades. Búsqueda web y lectura de documentos son primitivas protegidas; Hand puede crear derivadas con otra identidad. Las suites completas de desarrollo y de la imagen Linux están verificadas; la aceptación de despliegue se registra en CHECKPOINT.
 
 Las correcciones están desplegadas con el estado conservado, por decisión del propietario tras el bloqueo automático de la eliminación irreversible. La purga no se ejecutó; su [comando manual y alcance pendiente](docs/HISTORY_RESET_MANUAL.md) están documentados. Conversación Nano y búsqueda Brave verificadas en producción; High no dispuso de capacidad Spot y la creación sintética fue rechazada por el proveedor. La aceptación integral de creación y recuperación permanece pendiente. El planificador preserva ese rechazo original cuando no existe propuesta, en lugar de inventar un fallo contractual.
@@ -50,7 +66,7 @@ Khai opera bajo una arquitectura híbrida con perfiles dedicados en GCE Spot y f
 
 Khai opera bajo un esquema desacoplado y complementario:
 - **Host de Desarrollo Local (Windows / PowerShell):** Utilizado para edición de código, refactorización, curaduría documental y ejecución de suites de pruebas unitarias canónicas que verifican contratos, esquemas y lógica interna sin requerir infraestructura externa activa ni incurrir en costos de cómputo.
-- **Host de Ejecución y Producción (Azure Linux / Docker):** Aloja los contenedores en producción (`khai_core` y `khai_docker_proxy`), el webhook TLS seguro de Telegram (puerto 8443), la pasarela de red aislada para workers y la orquestación directa con nodos GPU Spot en Google Cloud Platform. Las validaciones sintéticas de extremo a extremo se ejecutan directamente en este entorno.
+- **Host de Ejecución y Producción (Azure Linux / Docker):** VM `vm-carlosperales`, región `chilecentral`, IP `68.211.144.179`. Aloja los contenedores en producción (`khai_core` y `khai_docker_proxy`), el webhook TLS seguro de Telegram (puerto 8443), la pasarela de red aislada para workers y la orquestación directa con nodos GPU Spot en Google Cloud Platform. Las validaciones sintéticas de extremo a extremo se ejecutan directamente en este entorno.
 
 ---
 

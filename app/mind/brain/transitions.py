@@ -166,6 +166,8 @@ class TransitionManager:
         mode = {'h': 'high', 'm': 'mid', 'l': 'low', 'medium': 'mid', 'n': 'nano', 'off': 'nano'}.get(mode, mode)
         if mode not in {*PROFILES, 'nano'}:
             raise ValueError('Modo invalido: nano, low, mid o high')
+        if mode != 'nano' and not getattr(self.controller, 'gcp_profiles_enabled', True):
+            raise ValueError('Perfiles low/mid/high deshabilitados; Khai opera en Modo nano')
         with self._lock:
             if self._closed:
                 raise RuntimeError('Transition manager is closed')
@@ -246,6 +248,8 @@ class TransitionManager:
                 notifier(message)
 
     def _reconcile(self, token):
+        if not getattr(self.controller, 'gcp_profiles_enabled', True):
+            return
         with connection(self.path) as db:
             pending = db.execute("SELECT * FROM model_remote_operations WHERE status IN ('unknown','pending') ORDER BY created_at").fetchall()
         for row in pending:

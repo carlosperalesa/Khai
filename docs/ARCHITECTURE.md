@@ -213,7 +213,7 @@ Khai cuenta con una arquitectura híbrida para inferencia local privada de alta 
 
 ### Topología de Red e Infraestructura:
 ```text
-  Telegram Webhook (:8443) ---> Azure VM ([AZURE_VM_NAME], West US)
+  Telegram Webhook (:8443) ---> Azure VM (vm-carlosperales, Chile Central)
                                    |
                   Túnel WireGuard privado (UDP 51820)
                   10.200.0.1 (Azure) <-> 10.200.0.2 (GCP) (RTT ~22 ms)

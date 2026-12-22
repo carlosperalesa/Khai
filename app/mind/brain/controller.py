@@ -147,6 +147,7 @@ class ModelController:
         self.disk = self._cfg('KHAI_DOLPHIN_GCP_DISK', 'dolphin-boot-disk')
         self.endpoint = self._cfg('KHAI_DOLPHIN_URL', 'http://10.200.0.2:11434').rstrip('/')
         self.credit_pool_clp = float(self._cfg('KHAI_DOLPHIN_CREDIT_CLP', '285000'))
+        self.gcp_profiles_enabled = self._cfg('KHAI_GCP_PROFILES_ENABLED', 'true').lower() not in {'0', 'false', 'no', 'off'}
         self.db_path = os.path.join(self.data_dir, 'voice', 'dolphin_usage.sqlite3')
         os.makedirs(os.path.dirname(self.db_path), exist_ok=True)
         with connection(self.db_path) as conn:
@@ -208,6 +209,8 @@ class ModelController:
                 'recent_transitions': [json.loads(r['document']) for r in rows]}
 
     def get_active_mode(self) -> str:
+        if not getattr(self, 'gcp_profiles_enabled', True):
+            return 'nano'
         manager = getattr(self, '_transition_manager', None)
         if manager is not None:
             return manager.effective_mode()
@@ -244,10 +247,11 @@ class ModelController:
         self._require_transition_owner()
         self._record_stop()
         self._set_mode_state('nano', mark_notified=False)
-        try:
-            self._delete_instance(wait=False)
-        except Exception as exc:
-            logger.warning('No se pudo apagar Dolphin tras el fallback (%s)', type(exc).__name__)
+        if self.gcp_profiles_enabled:
+            try:
+                self._delete_instance(wait=False)
+            except Exception as exc:
+                logger.warning('No se pudo apagar Dolphin tras el fallback (%s)', type(exc).__name__)
 
     def consume_transition_banner(self, effective_mode: str) -> str:
         """Devuelve '[Modo X]\\n' solo cuando el modo efectivo cambió respecto al último notificado."""
@@ -522,10 +526,11 @@ class ModelController:
         self._require_transition_owner()
         self._record_stop()
         self._set_mode_state('nano', mark_notified=True)
-        try:
-            self._delete_instance(wait=True)
-        except Exception as exc:
-            logger.warning('No se pudo limpiar la VM tras una activacion fallida (%s)', type(exc).__name__)
+        if self.gcp_profiles_enabled:
+            try:
+                self._delete_instance(wait=True)
+            except Exception as exc:
+                logger.warning('No se pudo limpiar la VM tras una activacion fallida (%s)', type(exc).__name__)
 
     @_model_audit('model_change')
     def set_mode(self, mode: str, notifier=None) -> str:
@@ -538,6 +543,8 @@ class ModelController:
             return self.stop()
         if mode not in PROFILES:
             raise ValueError("Modo inválido. Usa '/m nano' (Gemini), '/m low' (Dolphin CPU), '/m mid' (Dolphin GPU 8B), '/m high' (GPU L4 32B) o '/m ?'.")
+        if not self.gcp_profiles_enabled:
+            raise ValueError("[Modo nano conectado] Perfiles low/mid/high deshabilitados en esta fase (Azure Nano).")
         ladder = [mode]
         last_exc = None
         for idx, profile in enumerate(ladder):
@@ -596,6 +603,8 @@ class ModelController:
             return self.stop()
         if profile not in PROFILES:
             raise ValueError("Modo inválido. Usa '/m nano', '/m low', '/m mid', '/m high' o '/m ?'.")
+        if not self.gcp_profiles_enabled:
+            raise RuntimeError('Perfiles GCP low/mid/high deshabilitados; Khai opera en Modo nano')
         spec = PROFILES[profile]
         target_mt = spec['machine_type']
         label = PROFILE_LABELS.get(profile, profile.capitalize())
@@ -693,6 +702,10 @@ class ModelController:
     @_model_audit('model_stop')
     def stop(self) -> str:
         self._require_transition_owner()
+        if not self.gcp_profiles_enabled:
+            self._record_stop()
+            self._set_mode_state('nano', mark_notified=True)
+            return "[Modo nano conectado]"
         current = self.get_instance()
         self._record_stop()
         self._set_mode_state('nano', mark_notified=True)
@@ -702,6 +715,9 @@ class ModelController:
         return "[Modo nano conectado]"
 
     def status(self) -> str:
+        if not self.gcp_profiles_enabled:
+            return (f"[Modo nano]\nGemini activo; perfiles GCP low/mid/high deshabilitados en esta fase. "
+                    f"{self.billing_summary()}")
         current = self.get_instance()
         if getattr(self, '_transition_manager', None) is not None:
             mode = self.get_active_mode()

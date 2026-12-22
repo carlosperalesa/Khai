@@ -131,14 +131,14 @@ class BrainTests(unittest.TestCase):
         payload = post.call_args.kwargs['json']
         buttons = json.loads(payload['reply_markup'])['inline_keyboard']
         callbacks = [button['callback_data'] for row in buttons for button in row]
-        self.assertEqual(callbacks, ['/mode nano', '/mode low', '/mode mid', '/mode high', '/mode ?', '/c'])
+        self.assertEqual(callbacks, ['/mode nano', '/mode low', '/mode mid', '/mode high', '/mode ?', '/models', '/c'])
         manager = SimpleNamespace(coordinator=MagicMock(), dolphin=MagicMock())
         for row in buttons:
             for button in row:
                 command = button['callback_data']
                 self.assertIn(command, HELP_TEXT)
                 _command(manager, 'owner:button', command)
-                if command.startswith('/mode'):
+                if command.startswith('/mode '):
                     manager.dolphin.set_mode.assert_called_with(command.split()[1], notifier=manager.coordinator.notify)
 
     def test_unified_routing_by_mode_and_cascade(self):

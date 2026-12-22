@@ -46,8 +46,11 @@ class LLMManager:
             from app.kernel.database import connection
             with connection(provider_db) as conn:
                 conn.execute("CREATE TABLE IF NOT EXISTS provider_status(key_id TEXT PRIMARY KEY,cooldown_until REAL)")
+                conn.execute("CREATE TABLE IF NOT EXISTS active_api_model(id INTEGER PRIMARY KEY CHECK (id = 1), model_id TEXT NOT NULL, updated_at REAL NOT NULL)")
             from app.kernel.database import adopt_schema
             adopt_schema(provider_db,'provider-status',['provider_status'])
+            adopt_schema(provider_db,'active-api-model',['active_api_model'])
+        self._active_api_model = DEFAULT_GEMINI_MODEL
         self.config_dir = config_dir
         self._research_lock = threading.RLock()
         self.data_dir = data_dir
@@ -159,12 +162,77 @@ class LLMManager:
             except Exception as exc:
                 logger.warning('No se pudo enviar notificación de LLM: %s', exc)
 
+    def get_active_api_model(self) -> str:
+        from app.voice.models import DEFAULT_MODEL_ID, resolve_model
+        if getattr(self, 'provider_db', None):
+            try:
+                from app.kernel.database import connection
+                with connection(self.provider_db) as conn:
+                    row = conn.execute("SELECT model_id FROM active_api_model WHERE id = 1").fetchone()
+                    if row and resolve_model(row[0]):
+                        return resolve_model(row[0])['id']
+            except Exception:
+                pass
+        chosen = getattr(self, '_active_api_model', DEFAULT_MODEL_ID)
+        spec = resolve_model(chosen)
+        return spec['id'] if spec else DEFAULT_MODEL_ID
+
+    def set_active_api_model(self, selector: str) -> dict:
+        from app.voice.models import resolve_model
+        spec = resolve_model(selector)
+        if spec is None:
+            raise ValueError(f"Modelo inválido: {selector}")
+        self._active_api_model = spec['id']
+        if getattr(self, 'provider_db', None):
+            from app.kernel.database import connection
+            with connection(self.provider_db) as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO active_api_model(id, model_id, updated_at) VALUES (1, ?, ?)",
+                    (spec['id'], time.time()),
+                )
+        return spec
+
     def _nano_call(self, operation, value, tools, kwargs):
+        from app.voice.models import resolve_model
+        active_id = kwargs.get('model') or self.get_active_api_model()
+        active_spec = resolve_model(active_id)
         status, now = self._load_status(), time.time()
+        failures = []
+        if active_spec and active_spec['provider'] == 'azure' and not kwargs.get('_skip_azure'):
+            azure_pool = [c for c in self.api_keys_pool
+                          if c['type'] == 'azure' and now > status.get(c['id'], 0)]
+            for credential in azure_pool:
+                budget = current_budget.get()
+                if budget:
+                    receipt = budget()
+                    kwargs = {**kwargs, '_deadline': min(kwargs.get('_deadline', float('inf')), receipt['deadline'])}
+                try:
+                    if kwargs.get('_deadline'):
+                        remaining = kwargs['_deadline'] - time.time()
+                        if remaining <= 0:
+                            raise ModelUnavailable('Se agotó el plazo de inferencia; la solicitud conserva su estado.')
+                        kwargs = {**kwargs, '_timeout': min(60, remaining)}
+                    az_kwargs = {**kwargs, 'model': active_spec['id']}
+                    if operation == 'generate':
+                        return self._generate_azure(value, credential['key'], az_kwargs)
+                    result = self._complete_azure(value, tools, credential['key'], az_kwargs)
+                    result.setdefault('provider', 'azure')
+                    return result
+                except LLMContentRejected:
+                    raise
+                except Exception as exc:
+                    logger.warning('Azure model %s no disponible (%s); fallback a gemini-2.5-flash', active_spec['id'], type(exc).__name__)
+                    code = getattr(getattr(exc, 'response', None), 'status_code', None)
+                    failures.append({'profile': active_spec['id'], 'provider': 'azure', 'error_type': type(exc).__name__, 'http_status': code})
+                    self._mark_key_failed(credential['id'], 300 if code in {401, 403, 429} else 60)
+            # Fall back to Gemini Level 1 (default) cleanly.
+            kwargs = {**kwargs, 'model': DEFAULT_GEMINI_MODEL}
+        elif active_spec and active_spec['provider'] == 'gemini' and not kwargs.get('model'):
+            kwargs = {**kwargs, 'model': active_spec['id']}
+
         pool = [c for c in self.api_keys_pool
                 if c['type'] == 'gemini' and now > status.get(c['id'], 0)]
         rejected = 0
-        failures = []
         for credential in pool:
             budget = current_budget.get()
             if budget:
@@ -214,6 +282,8 @@ class LLMManager:
         manager = self.transitions
         snapshot = manager.snapshot()
         mode, generation = snapshot['effective_mode'], snapshot['generation']
+        if mode in {'low', 'mid', 'high'} and not getattr(self.dolphin, 'gcp_profiles_enabled', True):
+            mode = 'nano'
         budget = current_budget.get()
         timeout = min(60, kwargs.get('_timeout', 60))
         kwargs = {**kwargs, '_timeout': timeout, '_deadline': time.time() + timeout}
@@ -271,7 +341,7 @@ class LLMManager:
         """Compatibility callers use the selected service, never provision another VM."""
         controller = getattr(self, 'dolphin', None)
         mode = controller.get_active_mode() if controller is not None else 'nano'
-        if mode in {'high', 'mid', 'low'} and self._dolphin_endpoint():
+        if mode in {'high', 'mid', 'low'} and getattr(controller, 'gcp_profiles_enabled', True) and self._dolphin_endpoint():
             try:
                 if operation == 'generate':
                     return self._call_dolphin(value, self._dolphin_endpoint(), kwargs)
@@ -363,14 +433,15 @@ class LLMManager:
     def _complete_azure(self, messages, tools, key, kwargs):
         from openai import AzureOpenAI
         endpoint = self.secrets.get('AZURE_OPENAI_ENDPOINT') if self.secrets else os.getenv('AZURE_OPENAI_ENDPOINT')
-        deployment = self.secrets.get('AZURE_OPENAI_DEPLOYMENT') if self.secrets else os.getenv('AZURE_OPENAI_DEPLOYMENT')
+        deployment = kwargs.get('model') or (self.secrets.get('AZURE_OPENAI_DEPLOYMENT') if self.secrets else os.getenv('AZURE_OPENAI_DEPLOYMENT'))
         if not endpoint or not deployment:
             raise ValueError('Azure tool calling is not configured')
-        client = AzureOpenAI(api_key=key, api_version='2024-02-15-preview',
+        api_version = (self.secrets.get('AZURE_OPENAI_API_VERSION') if self.secrets else None) or os.getenv('AZURE_OPENAI_API_VERSION', '2025-01-01-preview')
+        client = AzureOpenAI(api_key=key, api_version=api_version,
                              azure_endpoint=endpoint, timeout=kwargs.get('_timeout', 60), max_retries=0)
         response = client.chat.completions.create(
             model=deployment, messages=self._openai_messages(messages), tools=tools or None,
-            temperature=kwargs.get('temperature', 0.2), max_tokens=8192)
+            max_completion_tokens=8192)
         return self._openai_turn(response.choices[0].message)
 
     @staticmethod
@@ -630,7 +701,8 @@ class LLMManager:
 
     def _generate_azure(self, prompt: str, key: str, kwargs: Dict) -> str:
         endpoint = (self.secrets.get("AZURE_OPENAI_ENDPOINT") if self.secrets else os.getenv("AZURE_OPENAI_ENDPOINT"))
-        deployment = (self.secrets.get("AZURE_OPENAI_DEPLOYMENT") if self.secrets else os.getenv("AZURE_OPENAI_DEPLOYMENT"))
+        deployment = kwargs.get("model") or (self.secrets.get("AZURE_OPENAI_DEPLOYMENT") if self.secrets else os.getenv("AZURE_OPENAI_DEPLOYMENT"))
+        api_version = (self.secrets.get("AZURE_OPENAI_API_VERSION") if self.secrets else None) or os.getenv("AZURE_OPENAI_API_VERSION", "2025-01-01-preview")
         
         if not endpoint or not deployment:
             raise ValueError("Falta configurar AZURE_OPENAI_ENDPOINT o AZURE_OPENAI_DEPLOYMENT.")
@@ -639,32 +711,32 @@ class LLMManager:
             from openai import AzureOpenAI
             client = AzureOpenAI(
                 api_key=key,
-                api_version="2024-02-15-preview",
+                api_version=api_version,
                 azure_endpoint=endpoint, timeout=kwargs.get("_timeout", 60), max_retries=0
             )
             
             call_kwargs = {
                 "model": deployment,
                 "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 8192, "temperature": kwargs.get("temperature", 0.7)
+                "max_completion_tokens": 8192,
             }
             if kwargs.get("response_format"):
                 call_kwargs["response_format"] = kwargs["response_format"]
                 
             response = client.chat.completions.create(**call_kwargs)
-            return response.choices[0].message.content.strip()
+            return (response.choices[0].message.content or "").strip()
         except ImportError:
-            url = f"{endpoint.rstrip('/')}/openai/deployments/{deployment}/chat/completions?api-version=2024-02-15-preview"
+            url = f"{endpoint.rstrip('/')}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
             headers = {"api-key": key, "Content-Type": "application/json"}
             payload = {
                 "messages": [{"role": "user", "content": prompt}],
-                "max_tokens": 8192, "temperature": kwargs.get("temperature", 0.7)
+                "max_completion_tokens": 8192,
             }
             if kwargs.get("response_format"):
                 payload["response_format"] = kwargs["response_format"]
             resp = requests.post(url, json=payload, headers=headers, timeout=kwargs.get("_timeout", 60))
             resp.raise_for_status()
-            return resp.json()["choices"][0]["message"]["content"].strip()
+            return (resp.json()["choices"][0]["message"].get("content") or "").strip()
 
     def _generate_openai(self, prompt: str, key: str, kwargs: Dict) -> str:
         try:

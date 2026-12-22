@@ -1,5 +1,6 @@
 import asyncio
 import hmac
+import logging
 import os
 import sqlite3
 from contextlib import asynccontextmanager
@@ -32,7 +33,10 @@ async def lifespan(app):
     stop = asyncio.Event()
     async def loop():
         while not stop.is_set():
-            await asyncio.to_thread(engine.tick)
+            try:
+                await asyncio.to_thread(engine.tick)
+            except Exception:
+                logging.getLogger('docker_proxy.scheduler').exception('engine.tick failed; continuing')
             try:
                 await asyncio.wait_for(stop.wait(), timeout=1)
             except asyncio.TimeoutError:

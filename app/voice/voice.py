@@ -15,6 +15,7 @@ from app.mind.coordinator import Coordinator, _typing_loop
 from app.pixy.control import InstanceLock, TERMINAL
 from app.kernel.tracing import TracingFilter, trace_scope, new_trace_id
 from app.voice.help import HELP_TEXT, HELP_BUTTONS
+from app.voice.models import format_models_menu, resolve_model
 from app.mind.conversation import current_turn
 
 logger = logging.getLogger(__name__)
@@ -71,7 +72,7 @@ async def lifespan(app):
         await worker
 
 
-app = FastAPI(title='Khai', lifespan=lifespan)
+app = FastAPI(title='Khai', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 
 def actionable_update(data):
@@ -152,6 +153,7 @@ def _command_name(text):
 def urgent_command(text):
     name = _command_name(text)
     return name in {'/cancel', '/stop', '/health', '/restart', '/mode', '/m', '/mode?', '/m?',
+                    '/models', '/models?', '/model', '/model?',
                     '/chats', '/c', '/new', '/clear', '/delete', '/rename', '/r',
                     'y', 'yes', 'sí', 'si', 'n', 'no'}
 
@@ -275,6 +277,21 @@ def _command(manager, source, text):
     name = _command_name(text)
     if name in {'/help', '/?'}:
         return {'text': HELP_TEXT, 'buttons': HELP_BUTTONS}
+    if name in {'/models', '/models?', '/model', '/model?'}:
+        llm = getattr(manager, 'llm', None)
+        gateway = getattr(llm, 'gateway', None) or llm
+        active = gateway.get_active_api_model() if hasattr(gateway, 'get_active_api_model') else 'gemini-2.5-flash'
+        arg = '?' if name.endswith('?') else (parts[1].strip() if len(parts) >= 2 else '?')
+        if arg in {'?', 'list', 'listar', ''}:
+            return format_models_menu(active)
+        spec = resolve_model(arg)
+        if spec is None:
+            menu = format_models_menu(active)
+            return {'text': f"Modelo inválido: '{arg}'.\n\n{menu['text']}", 'buttons': menu['buttons']}
+        if hasattr(gateway, 'set_active_api_model'):
+            gateway.set_active_api_model(spec['id'])
+        return (f"Modelo activo: Nivel {spec['level']} ({spec['tier']}) — {spec['id']}\n"
+                f"{spec['cost']} | {spec['summary']}")
     if name in {'/mode', '/m', '/mode?', '/m?'}:
         ctrl = getattr(manager, 'brain', None) or getattr(manager, 'dolphin', None) or getattr(manager, 'llm', None)
         if ctrl is None or not hasattr(ctrl, 'set_mode'):

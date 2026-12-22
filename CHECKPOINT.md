@@ -1,5 +1,13 @@
 # CHECKPOINT - PROYECTO KHAI
 
+## Reactivación, TLS renovado, Hardening y Catálogo `/models` — 22 de diciembre de 2026
+
+- **TLS/Certbot reparado (P0):** Se instaló `python3-certbot-nginx` en `vm-carlosperales`, se renovó `carlosperales.dev` hasta el **22 de marzo de 2027** y se creó `/etc/letsencrypt/renewal-hooks/deploy/khai-cert-sync.sh` para sincronizar certificados a `/opt/khai/data/certs/` y reiniciar `khai_core` automáticamente.
+- **Hardening `:8443` y puerto `:8000`:** Se deshabilitó la exposición pública de `/openapi.json`, `/docs` y `/redoc` en FastAPI (`app/voice/voice.py`) y se integró el parche de `docker-compose.yml` (`127.0.0.1:8000:8000`) y `docker_proxy/proxy.py` (guard en `engine.tick`) del 11 de diciembre.
+- **Catálogo `/models` (Niveles 1–5, solo Free Tier / créditos Azure):** Se agregó `app/voice/models.py`, comando `/models` con botones inline (manteniendo `/mode` como alias compatible), persistencia `active_api_model` en `model-diagnostics.sqlite3` y routing Azure OpenAI (`api_version=2025-01-01-preview`, `max_completion_tokens=8192`) con fallback automático a `gemini-2.5-flash`.
+- **Sincronización Git y entorno local:** Local (`D:\OneDrive\App\PML\Khai`) y servidor (`/opt/khai`) reconectados a `github.com/carlosperalesa/khai`; `.venv` local reconstruido con **Python 3.12.10**.
+- **Backlog:** (1) Auto-routing inteligente en `Brain` por complejidad de tarea; (2) Proveedor GPU *pay-per-use* (RunPod / Vast.ai / Modal) para texto e imágenes privadas.
+
 ## Optimización de Latencia en Nano y Formateo Humano de Contingencia — 4 de noviembre de 2026
 
 - **Modelo Nano Optimizado:** Se configuró DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash' con respaldo a gemini-flash-lite-latest, resolviendo los incidentes de ReadTimeout (> 15s) experimentados en producción y reduciendo la latencia de respuesta a < 1s (0.76s verificado en servidor).
