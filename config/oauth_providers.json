@@ -117,11 +117,45 @@
       "calendar_outlook"
     ],
     "host_hints": [
-      "graph.microsoft.com"
+      "graph.microsoft.com/v1.0/me/calendar",
+      "graph.microsoft.com/v1.0/me/events"
     ],
     "scopes": [
       "offline_access",
       "Calendars.Read"
+    ],
+    "extra_auth_params": {
+      "prompt": "consent"
+    }
+  },
+  "microsoft_mail_readonly": {
+    "provider_group": "microsoft",
+    "label": "Microsoft / Outlook Mail (solo lectura)",
+    "authorize_url": "https://login.microsoftonline.com/common/oauth2/v2.0/authorize",
+    "token_url": "https://login.microsoftonline.com/common/oauth2/v2.0/token",
+    "client_id_env": "MICROSOFT_OAUTH_CLIENT_ID",
+    "client_secret_env": "MICROSOFT_OAUTH_CLIENT_SECRET",
+    "access_token_env": "MICROSOFT_MAIL_ACCESS_TOKEN",
+    "refresh_token_env": "MICROSOFT_MAIL_REFRESH_TOKEN",
+    "expires_at_env": "MICROSOFT_MAIL_TOKEN_EXPIRES_AT",
+    "env_aliases": [
+      "OUTLOOK_MAIL_ACCESS_TOKEN",
+      "MS_MAIL_ACCESS_TOKEN"
+    ],
+    "service_aliases": [
+      "microsoft_mail_readonly",
+      "outlook_mail",
+      "microsoft_mail",
+      "correo_outlook",
+      "mail_outlook"
+    ],
+    "host_hints": [
+      "graph.microsoft.com/v1.0/me/messages",
+      "graph.microsoft.com/v1.0/me/mailFolders"
+    ],
+    "scopes": [
+      "offline_access",
+      "Mail.Read"
     ],
     "extra_auth_params": {
       "prompt": "consent"

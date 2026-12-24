@@ -326,7 +326,8 @@ class HumanInterfaceTests(unittest.TestCase):
             args = {'issue': 'No me vuelvas a dar grados Kelvin, dámelo en Celsius', 'task_id': task['id']}
             reply = coord.report_cognitive_issue('owner:user1', args, task=task)
             self.assertIn("clima-santiago-openweather", reply)
-            self.assertIn("case-test-cog-01", reply)
+            self.assertNotIn("Heart", reply)
+            self.assertIn("registré tu corrección", reply.lower())
             mock_heart.recovery.open_incident_case.assert_called_once()
             called_info = mock_heart.recovery.open_incident_case.call_args[0][1]
             self.assertEqual(called_info['cause_code'], 'cognitive_discrepancy')

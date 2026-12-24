@@ -147,17 +147,138 @@ class ConversationCoordinationMixin:
         if any(norm == cue or norm.startswith(cue + ' ') or first_w == cue for cue in affirmative_cues):
             return {'intent': 'approve', 'confidence': 0.9}
 
-        if kind == 'scope' and len(words) <= 3 and not any(c in norm for c in ('?', 'hola', 'modo', 'recuerda')):
-            return {'intent': 'answer', 'confidence': 0.6}
+        if kind == 'scope' and norm and not norm.startswith('/') and '?' not in norm:
+            if not any(norm == w or norm.startswith(w + ' ') for w in ('hola', 'buenas', 'gracias', 'modo')):
+                return {'intent': 'answer', 'confidence': 0.8}
 
         return {'intent': 'unrelated', 'confidence': 0.5}
 
+    def _reconcile_pending_questions(self, conversation_id):
+        """Auto-stale expired or superseded questions so dead prompts never hijack the conversation."""
+        raw_pending = self.conversations.pending(conversation_id)
+        if not raw_pending:
+            return []
+        now = time.time()
+        pixy = getattr(self.manager, 'pixy', None)
+        auth_store = getattr(pixy, 'authorizations', None) if pixy else None
+        live = []
+        for q in raw_pending:
+            kind = q.get('kind')
+            subj = q.get('subject_id')
+            stale = False
+            if kind == 'authorization':
+                if auth_store is not None and callable(getattr(auth_store, 'get', None)):
+                    auth = auth_store.get(subj)
+                    if (not auth or auth.get('status') != 'pending'
+                            or str(auth.get('plan_hash') or '') != str(q.get('revision') or '')
+                            or (auth.get('expires_at') and now >= auth['expires_at'])):
+                        stale = True
+            elif kind in {'creation', 'execution', 'scope', 'inputs', 'provider', 'review'}:
+                task = self.store.get(subj)
+                if (not task or task.get('state') != q.get('state')
+                        or str(task.get('revision')) != str(q.get('revision'))
+                        or (task.get('deadline') and now >= task['deadline'])):
+                    stale = True
+            if stale:
+                try:
+                    self.conversations.stale(q['id'])
+                except Exception:
+                    pass
+                continue
+            live.append(q)
+        return live
+
+    def _handle_scheduler_callback(self, source, text, conversation_id):
+        """Handle deterministic inline button callbacks and free-text 'Otro' snooze replies."""
+        sched = getattr(self.manager, 'scheduler', None)
+        if sched is None:
+            return None
+        from app.kernel.scheduler import format_local_dt
+        raw = str(text or '').strip()
+        if raw.startswith('rem_snooze:'):
+            parts = raw.split(':')
+            if len(parts) == 3 and parts[2].isdigit():
+                job_id, mins = parts[1], int(parts[2])
+                try:
+                    updated = sched.snooze_job(job_id, minutes=mins)
+                    when = format_local_dt(updated['next_run_at'], updated['timezone'])
+                    return ReplyResult(True, f"Pospuesto {mins} min. Te volveré a avisar el {when}.")
+                except Exception as exc:
+                    return ReplyResult(True, f"No pude posponer el recordatorio: {exc}")
+        if raw.startswith('rem_done:'):
+            job_id = raw.split(':', 1)[1].strip()
+            try:
+                sched.mark_done(job_id)
+                return ReplyResult(True, 'Recordatorio marcado como listo.')
+            except Exception as exc:
+                return ReplyResult(True, f'No pude marcar el recordatorio como listo: {exc}')
+        if raw.startswith('rem_other:'):
+            job_id = raw.split(':', 1)[1].strip()
+            job = sched.get_job(job_id)
+            if not job:
+                return ReplyResult(True, f'No encontré el recordatorio {job_id}.')
+            mem = getattr(self.manager, 'memory', None)
+            if mem and hasattr(mem, 'set_preference'):
+                mem.set_preference(f'pending_snooze_{conversation_id}', job['job_id'])
+            return ReplyResult(
+                True,
+                f"¿En cuánto tiempo o a qué hora quieres posponer «{job['message']}»? "
+                "(ej. '25 min', '2 horas' o 'mañana a las 10:00'; escribe 'cancelar' para dejarlo igual)."
+            )
+        if raw.startswith('rem_exec_yes:'):
+            fire_id = raw.split(':', 1)[1].strip()
+            try:
+                res = sched.confirm_fire(
+                    fire_id, True, decided_by=source,
+                    mailbox=getattr(self.manager, 'voice_mailbox', None),
+                )
+                if res.get('already_decided'):
+                    return ReplyResult(True, f"Esta ejecución programada ya fue decidida ({res['status']}).")
+                if hasattr(self, '_schedule_mailbox'):
+                    self._schedule_mailbox()
+                return ReplyResult(True, f"Confirmado. Ejecutando ahora: «{res['message']}».")
+            except Exception as exc:
+                return ReplyResult(True, f'No pude confirmar la ejecución programada: {exc}')
+        if raw.startswith('rem_exec_no:'):
+            fire_id = raw.split(':', 1)[1].strip()
+            try:
+                res = sched.confirm_fire(fire_id, False, decided_by=source)
+                if res.get('already_decided'):
+                    return ReplyResult(True, f"Esta ejecución programada ya fue decidida ({res['status']}).")
+                return ReplyResult(True, 'Omitido. No se ejecutó esta instancia.')
+            except Exception as exc:
+                return ReplyResult(True, f'No pude omitir la ejecución programada: {exc}')
+
+        # Check pending free-text 'Otro' snooze for this conversation
+        mem = getattr(self.manager, 'memory', None)
+        pref_key = f'pending_snooze_{conversation_id}'
+        pending_jid = mem.get_preference(pref_key) if (mem and hasattr(mem, 'get_preference')) else None
+        if pending_jid:
+            low = raw.casefold().strip()
+            if low in {'cancelar', 'cancela', 'n', 'no', 'olvídalo', 'olvidalo'}:
+                mem.set_preference(pref_key, None)
+                return ReplyResult(True, 'Cancelado. El recordatorio se mantiene sin cambios.')
+            try:
+                updated = sched.snooze_job(pending_jid, time_text=raw)
+                mem.set_preference(pref_key, None)
+                when = format_local_dt(updated['next_run_at'], updated['timezone'])
+                return ReplyResult(True, f"Listo, recordatorio reprogramado para el {when}.")
+            except ValueError as exc:
+                return ReplyResult(True, str(exc))
+            except Exception as exc:
+                mem.set_preference(pref_key, None)
+                return ReplyResult(True, f'No pude reprogramar el recordatorio: {exc}')
+        return None
+
     def handle_reply(self, source, text, conversation_id, reply_to=None):
         """Resolve one delivered question, never run successive reply handlers."""
+        sched_res = self._handle_scheduler_callback(source, text, conversation_id)
+        if sched_res is not None:
+            return sched_res
         words = text.strip().split()
         norm = text.strip().casefold().strip(' .!?,:;\t\n')
         first_w = words[0].casefold().strip(' .!?,:;\t\n') if words else ''
-        pending = self.conversations.pending(conversation_id)
+        pending = self._reconcile_pending_questions(conversation_id)
         conv = self.conversations.get_conversation(conversation_id)
         if (conv and reply_to == conv.get('thread_id')
                 and not self.conversations.question_for_message(conversation_id, reply_to)):
@@ -185,34 +306,52 @@ class ConversationCoordinationMixin:
         if bare and explicit is None and self.conversations.uncertain_question(conversation_id):
             return ReplyResult(True, 'Hay una pregunta cuya entrega no pude confirmar. Responde al mensaje concreto o consulta /p antes de aprobar.')
         if not pending:
-            if words and len(words) == 1 and first_w in {'y', 'n'}:
-                return ReplyResult(True, 'No hay una pregunta enviada pendiente de respuesta.')
+            if words and len(words) == 1 and first_w in {'y', 'n', 'si', 'sí', 'yes', 'no'}:
+                pixy = getattr(self.manager, 'pixy', None)
+                root_prop = (pixy.get_pending_root_proposal()
+                             if pixy and callable(getattr(pixy, 'get_pending_root_proposal', None)) else None)
+                auth_obj = getattr(pixy, 'authorizations', None) if pixy else None
+                pending_auths = (auth_obj.pending_all()
+                                 if auth_obj and callable(getattr(auth_obj, 'pending_all', None)) else [])
+                has_pixy_pending = bool(
+                    isinstance(root_prop, dict)
+                    or (isinstance(pending_auths, list) and len(pending_auths) > 0)
+                    or any(t.get('state') == 'WAITING_CREATION_APPROVAL' for t in self.store.all())
+                )
+                if has_pixy_pending:
+                    return ReplyResult(False)
+                if first_w in {'y', 'n'}:
+                    return ReplyResult(True, 'No hay una pregunta enviada pendiente de respuesta.')
             return ReplyResult(False)
 
         if not explicit and len(pending) > 1:
             if is_decision:
                 return ReplyResult(True, 'Hay varias preguntas pendientes. Responde al mensaje de la propuesta que quieres resolver o usa su botón.')
-            return ReplyResult(False)
+            input_qs = [q for q in pending if q.get('kind') in {'scope', 'inputs', 'provider'}]
+            if len(input_qs) == 1:
+                explicit = input_qs[0]
+            else:
+                return ReplyResult(False)
         question = explicit or pending[0]
+        answer = ' '.join(word for word in words if word not in {question['id'], question['subject_id']})
+        if not answer:
+            answer = text.strip()
         if question['kind'] == 'provider':
-            norm_q = text.strip().casefold()
+            norm_q = answer.strip().casefold()
             if norm_q in {'cancela', 'cancelar', 'abortar', 'olvídalo', 'olvidalo', 'salir'}:
                 classification = {'intent': 'reject', 'confidence': 1.0}
             elif (norm_q in {'explica', 'explicame', 'explícame', 'por que', 'por qué', 'como', 'cómo', 'ayuda', 'help', '?'}
-                  or '?' in text
+                  or '?' in answer
                   or any(p in norm_q for p in ('qué opciones', 'que opciones', 'cuáles', 'cuales', 'no entiendo'))):
                 classification = {'intent': 'explain', 'confidence': 0.95}
             else:
                 classification = {'intent': 'answer'}
         else:
-            classification = self.classify_reply_intent(question, text)
+            classification = self.classify_reply_intent(question, answer)
         intent = classification.get('intent', 'unrelated')
         if not explicit and intent == 'unrelated':
             return ReplyResult(False)
 
-        answer = ' '.join(word for word in words if word not in {question['id'], question['subject_id']})
-        if not answer:
-            answer = text.strip()
         return self.answer_question(source, question, answer, conversation_id, classification=classification)
 
     def answer_question(self, source, question, answer, conversation_id, classification=None):
@@ -303,6 +442,14 @@ class ConversationCoordinationMixin:
             self.store.update(subject, state='ROUTING', routing_intent=intent, provider_choice=provider,
                               provider_authority={'source': source, 'question_id': question['id']})
             self.conversations.answered(question['id'], source)
+            capability = intent.get('capability') or task.get('requested_capability')
+            if (capability and re.search(r'\b(?:siempre|predeterminad[oa]|por defecto|default|cada vez)\b', raw_low)
+                    and hasattr(self.manager, 'memory') and hasattr(self.manager.memory, 'set_preference')):
+                self.manager.memory.set_preference(
+                    'default_provider_' + capability,
+                    {'provider': provider, 'source': source, 'approved_at': time.time()},
+                )
+                return ReplyResult(True, f'Proveedor seleccionado: {provider} (guardado como predeterminado para {capability}).', subject)
             return ReplyResult(True, f'Proveedor seleccionado: {provider}.', subject)
         if kind == 'authorization':
             auth = self.manager.pixy.authorizations.get(subject)
@@ -395,10 +542,10 @@ class ConversationCoordinationMixin:
             catalog = getattr(getattr(self.manager, 'hand', None), 'catalog', None)
             available = catalog.providers(capability) if catalog else []
             if provider not in available:
-                return finish('Ese proveedor no estÃ¡ disponible para la capacidad indicada.', 'rejected')
+                return finish('Ese proveedor no está disponible para la capacidad indicada.', 'rejected')
             receipt = {'provider': provider, 'source': source, 'approved_at': time.time()}
             self.manager.memory.set_preference('default_provider_' + capability, receipt)
-            reply = (f'{provider} quedÃ³ como proveedor predeterminado para {capability}. '
+            reply = (f'{provider} quedó como proveedor predeterminado para {capability}. '
                      'Esta preferencia es auditable y puede cambiarse.')
         elif name == 'set_user_preference':
             raw_key, raw_val = args['key'].strip().lower(), args['value'].strip()
@@ -417,6 +564,19 @@ class ConversationCoordinationMixin:
                 self.manager.memory.set_preference(f'user_{norm_key}', raw_val)
                 if hasattr(self.manager.memory, 'set_user_profile'):
                     self.manager.memory.set_user_profile(**{norm_key: raw_val})
+                curated = getattr(self.manager.memory, 'curated', None)
+                if curated is not None:
+                    try:
+                        if hasattr(curated, 'upsert_key'):
+                            curated.upsert_key('USER', norm_key, raw_val,
+                                               authorized_by='mind:explicit_user_preference',
+                                               reason='set_user_preference')
+                        else:
+                            curated.append_bullet('USER', f'{norm_key}: {raw_val}',
+                                                  authorized_by='mind:explicit_user_preference',
+                                                  reason='set_user_preference')
+                    except Exception:
+                        pass
             reply = f"Entendido, he recordado tu preferencia ({norm_key}: {raw_val})."
         elif name == 'report_issue':
             if args.get('task_id'):
@@ -445,7 +605,7 @@ class ConversationCoordinationMixin:
                 reply = (
                     f"Abre este enlace de un solo uso (válido por 10 min) para conectar {session['label']}:\n"
                     f"{session['url']}\n\n"
-                    "Inicia sesión en la pantalla oficial del proveedor; Voice guardará los tokens de forma privada y los renovará automáticamente."
+                    "Inicia sesión en la pantalla oficial del proveedor; guardaré los tokens de forma privada y los renovaré automáticamente."
                 )
         elif name == 'inspect_capabilities':
             senses = getattr(self.manager, 'senses', None)
@@ -453,7 +613,7 @@ class ConversationCoordinationMixin:
             oauth_items = snapshot.get('oauth_connections') or []
             skills = snapshot.get('active_skills') or []
             commands = snapshot.get('commands') or []
-            lines = ['Capacidades actuales observadas por Senses:']
+            lines = ['Mis capacidades y conexiones actuales:']
             if oauth_items:
                 lines.append('Conexiones OAuth:')
                 for item in oauth_items:
@@ -465,6 +625,96 @@ class ConversationCoordinationMixin:
             if commands:
                 lines.append('Comandos disponibles: ' + ', '.join(commands))
             reply = '\n'.join(lines)
+        elif name == 'create_reminder':
+            sched = getattr(self.manager, 'scheduler', None)
+            if sched is None:
+                return finish('El planificador de recordatorios no está disponible en este entorno.', 'rejected')
+            from app.kernel.scheduler import format_local_dt
+            user_tz = None
+            mem = getattr(self.manager, 'memory', None)
+            if mem and hasattr(mem, 'get_user_profile'):
+                user_tz = (mem.get_user_profile() or {}).get('timezone')
+            try:
+                job = sched.create_job(
+                    message=args['message'],
+                    kind=args.get('kind', 'reminder'),
+                    effect=args.get('effect', 'none'),
+                    run_at_iso=args.get('run_at_iso'),
+                    delay_minutes=args.get('delay_minutes'),
+                    cron_expr=args.get('cron_expr'),
+                    interval_minutes=args.get('interval_minutes'),
+                    timezone_name=args.get('timezone') or user_tz,
+                    conversation_id=sid,
+                )
+            except Exception as exc:
+                return finish(f'No pude crear la programación: {exc}', 'rejected')
+            when = format_local_dt(job['next_run_at'], job['timezone']) if job.get('next_run_at') else 'pronto'
+            if job.get('requires_approval'):
+                pixy = getattr(self.manager, 'pixy', None)
+                if pixy is not None and hasattr(pixy, 'set_pending_root_proposal'):
+                    pixy.set_pending_root_proposal({
+                        'proposal_id': 'root_' + uuid.uuid4().hex[:12],
+                        'type': 'approve_scheduled_job',
+                        'job_id': job['job_id'],
+                        'created_at': time.time(),
+                        'requested_by': source,
+                    })
+                reply = (
+                    f"Propuesta de rutina de alta frecuencia ({job['job_id']}): «{job['message']}» "
+                    f"({job.get('approval_reason') or 'requiere aprobación'}).\n"
+                    f"Primera ejecución estimada: {when}.\n"
+                    "Responde 'y' para aprobar y activar o 'n' para cancelar."
+                )
+            else:
+                kind_label = 'Recordatorio' if job['kind'] == 'reminder' else 'Tarea programada'
+                recur = f" (cron: {job['cron_expr']})" if job.get('cron_expr') else (
+                    f" (cada {int(job['interval_seconds'] // 60)} min)" if job.get('interval_seconds') else ''
+                )
+                extra = (
+                    "\nPor seguridad, al llegar cada disparo te preguntaré por Telegram si quieres que lo ejecute."
+                    if (job['kind'] == 'task' and job['effect'] == 'write') else ''
+                )
+                reply = f"{kind_label} {job['job_id']} programado para el {when}{recur}: «{job['message']}».{extra}"
+        elif name == 'list_reminders':
+            sched = getattr(self.manager, 'scheduler', None)
+            if sched is None:
+                return finish('El planificador de recordatorios no está disponible.', 'rejected')
+            from app.kernel.scheduler import format_local_dt
+            jobs = sched.list_jobs(statuses=['active', 'pending_approval'], limit=20)
+            if not jobs:
+                reply = 'No tienes recordatorios ni tareas programadas activas.'
+            else:
+                lines = ['Recordatorios y tareas programadas:']
+                for j in jobs:
+                    when = format_local_dt(j['next_run_at'], j['timezone']) if j.get('next_run_at') else 'sin fecha'
+                    tag = f"{j['kind']}/{j['effect']}" if j['kind'] == 'task' else 'recordatorio'
+                    st = ' [pendiente y/n]' if j['status'] == 'pending_approval' else ''
+                    lines.append(f"- {j['job_id']} ({tag}{st}) -> {when}: {j['message']}")
+                reply = '\n'.join(lines)
+        elif name == 'cancel_reminder':
+            sched = getattr(self.manager, 'scheduler', None)
+            if sched is None:
+                return finish('El planificador de recordatorios no está disponible.', 'rejected')
+            try:
+                res = sched.cancel_job(args['job_id'])
+                reply = f"Programación {res['job_id']} cancelada: «{res['message']}»."
+            except Exception as exc:
+                return finish(str(exc), 'rejected')
+        elif name == 'snooze_reminder':
+            sched = getattr(self.manager, 'scheduler', None)
+            if sched is None:
+                return finish('El planificador de recordatorios no está disponible.', 'rejected')
+            from app.kernel.scheduler import format_local_dt
+            try:
+                updated = sched.snooze_job(
+                    args['job_id'],
+                    minutes=args.get('delay_minutes'),
+                    time_text=args.get('run_at_iso'),
+                )
+                when = format_local_dt(updated['next_run_at'], updated['timezone'])
+                reply = f"Programación {updated['job_id']} reprogramada para el {when}."
+            except Exception as exc:
+                return finish(str(exc), 'rejected')
         else:
             target = self.store.get(args['task_id'])
             if not target or target.get('conversation_id') != sid or target.get('kind') == 'turn':
@@ -550,17 +800,35 @@ class ConversationCoordinationMixin:
                 case_id = case.get('case_id')
 
         learning = getattr(self, 'learning', None)
-        if callable(getattr(learning, 'record', None)) and target_task:
-            try:
-                learning.record(target_task, False, {'status': 'cognitive_fault', 'error': issue, 'feedback': issue})
-            except Exception:
-                pass
+        if learning is not None and target_task:
+            evidence = {'status': 'cognitive_fault', 'error': issue, 'feedback': issue}
+            if callable(getattr(learning, 'record_failure', None)):
+                try:
+                    learning.record_failure(target_task, 'cognitive_discrepancy', evidence)
+                except Exception:
+                    pass
+            elif callable(getattr(learning, 'record', None)):
+                try:
+                    learning.record(target_task, False, evidence)
+                except Exception:
+                    pass
 
         if not case_id:
-            return 'No pude registrar el diagnóstico en Heart; la corrección sigue pendiente.'
+            return 'No pude registrar tu corrección en mi diagnóstico interno; sigue pendiente.'
+        finding_note = ''
+        if isinstance(case, dict):
+            findings = ((case.get('diagnosis') or {}).get('findings') or [])
+            if findings and isinstance(findings[0], dict):
+                detail = str(findings[0].get('detail') or '').strip()
+                if detail:
+                    finding_note = f"\nDiagnóstico de Heart ({case_id}): {detail[:500]}"
+            plan = case.get('plan') or {}
+            instr = str(plan.get('corrective_instruction') or '').strip() if isinstance(plan, dict) else ''
+            if instr and instr[:120] not in finding_note:
+                finding_note += f"\nPropuesta de acción: {instr[:350]}"
         if skill_name:
-            return f"Corrección registrada para la habilidad '{skill_name}'. Diagnóstico e incidente cognitivo abierto en Heart ({case_id or 'activo'}). Se adaptará su comportamiento."
-        return f"Incidente cognitivo registrado en Heart ({case_id or 'activo'}). Tendré en cuenta tu corrección para futuras respuestas."
+            return f"Listo, ya registré tu corrección para la habilidad '{skill_name}' y la voy a revisar antes de repetir.{finding_note}"
+        return f"Listo, ya registré tu corrección y la tendré presente en mis próximas respuestas.{finding_note}"
 
     def revise_goal(self, selected, args, source):
         if selected.get('goal_revision', 0) != args['goal_revision']:

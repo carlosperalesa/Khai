@@ -5,6 +5,7 @@ from pathlib import Path
 from app.kernel.database import connection
 from app.kernel.events import Events
 from app.kernel.journal import Journal
+from app.kernel.scheduler import Scheduler
 from app.kernel.control_plane import ControlPlane
 from app.mind.identity import Identity
 from app.mind.memory import MemoryEngine
@@ -42,6 +43,7 @@ class ModuleManager:
         self.control_db = self.data_dir/'control.sqlite3'
         self.journal = Journal(self.control_db)
         self.events = Events(self.control_db)
+        self.scheduler = Scheduler(self.control_db, journal=self.journal, events=self.events)
         self.control = ControlPlane(self.control_db, self.events)
         self.voice_mailbox = VoiceMailbox(self.control_db)
         self.coordinator_control = self.control.ports.coordinator
@@ -128,15 +130,26 @@ class ModuleManager:
         self.runtime = LocalRuntime(self.data_dir) if choice=='local' else DockerRuntime(self.data_dir)
         self.hand.capabilities = self.runtime.capabilities
         self.assets = AssetGateway(self.data_dir.parent/'other',self.data_dir/'voice'/'voice.sqlite3',self.pixy,self.events,self.hand)
-        self.dreams = Dreams(self.control_db, self.rules, self.events, memory=self.memory)
+        self.dreams = Dreams(self.control_db, self.rules, self.events, memory=self.memory, llm=self.llm)
         self.mind.dreams = self.dreams
         self.heart = Beat(self.data_dir,self.events)
         adapters = {name:lambda name=name:self._domain_snapshot(name) for name in OBSERVERS}
         adapters['model_rejection'] = self.brain.contract_rejection
         self.senses = Senses(self.data_dir/'senses'/'senses.sqlite3',adapters,CoreEyes(str(self.data_dir)))
         self.heart.recovery = Recovery(self.control_db,self.senses,self.hand,self.heart_control,self.events)
+        self.heart.recovery.dreams = self.dreams
 
     def _domain_snapshot(self, name):
+        if name == 'scheduler':
+            sched = getattr(self, 'scheduler', None)
+            if sched is not None and hasattr(sched, 'snapshot'):
+                return sched.snapshot()
+            return {'active_count': 0, 'pending_approval_count': 0, 'active_jobs': [], 'pending_approval_jobs': []}
+        if name == 'dreams':
+            dreams = getattr(self, 'dreams', None)
+            if dreams is not None and hasattr(dreams, 'learning_overview'):
+                return dreams.learning_overview(limit=12)
+            return {'active_lessons': [], 'pending_lessons': [], 'active_rules': [], 'proposed_rules': []}
         if name == 'oauth':
             oauth = getattr(self, 'oauth', None)
             return {'connections': oauth.status_snapshot() if oauth is not None else []}

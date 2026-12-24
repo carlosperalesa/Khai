@@ -160,11 +160,52 @@ class RecoverTaskCall(Arguments):
     arguments: RecoverTaskArguments
 
 
+class CreateReminderArguments(Arguments):
+    message: str = Field(min_length=2, max_length=2000)
+    kind: Literal['reminder', 'task'] = 'reminder'
+    effect: Literal['none', 'read', 'write'] = 'none'
+    run_at_iso: str | None = Field(default=None, max_length=120)
+    delay_minutes: float | None = Field(default=None, gt=0, le=525600)
+    cron_expr: str | None = Field(default=None, max_length=100)
+    interval_minutes: float | None = Field(default=None, ge=1, le=525600)
+    timezone: str | None = Field(default=None, max_length=64)
+
+
+class CreateReminderCall(Arguments):
+    name: Literal['create_reminder']
+    arguments: CreateReminderArguments
+
+
+class ListRemindersCall(Arguments):
+    name: Literal['list_reminders']
+    arguments: Arguments
+
+
+class ReminderTargetArguments(Arguments):
+    job_id: str = Field(min_length=4, max_length=64)
+
+
+class CancelReminderCall(Arguments):
+    name: Literal['cancel_reminder']
+    arguments: ReminderTargetArguments
+
+
+class SnoozeReminderArguments(ReminderTargetArguments):
+    delay_minutes: float | None = Field(default=None, gt=0, le=525600)
+    run_at_iso: str | None = Field(default=None, max_length=120)
+
+
+class SnoozeReminderCall(Arguments):
+    name: Literal['snooze_reminder']
+    arguments: SnoozeReminderArguments
+
+
 ToolCall = Annotated[Union[StartCall, ReviseCall, StatusCall, CancelCall, AnswerCall, HealthCall,
                            DefaultProviderCall, SetPreferenceCall, ReportIssueCall,
                            ConnectOAuthCall, InspectCapabilitiesCall,
                            SearchMemoryCall, GetRecentTasksCall, InspectSensesCall,
-                           SelectProviderCall, ResolveScopeCall, RecoverTaskCall],
+                           SelectProviderCall, ResolveScopeCall, RecoverTaskCall,
+                           CreateReminderCall, ListRemindersCall, CancelReminderCall, SnoozeReminderCall],
                      Field(discriminator='name')]
 
 
@@ -176,13 +217,17 @@ class PreferenceUpdate(Arguments):
 
 class AssistantTurn(Arguments):
     reply: str = Field(default='', max_length=16000)
-    tool_calls: list[ToolCall] = Field(default_factory=list, max_length=1)
+    tool_calls: list[ToolCall] = Field(default_factory=list, max_length=4)
     preference_updates: list[PreferenceUpdate] = Field(default_factory=list, max_length=8)
 
     @model_validator(mode='after')
     def validate_outcome(self):
         if not self.reply.strip() and not self.tool_calls and not self.preference_updates:
             raise ValueError('El turno debe contener una respuesta, una operación concreta o una preferencia')
+        if len(self.tool_calls) > 1:
+            read_only = {'search_memory', 'get_recent_tasks', 'inspect_senses'}
+            if any(tc.name not in read_only for tc in self.tool_calls):
+                raise ValueError('Solo se permite una herramienta de acción por turno')
         return self
 
     def intent(self):

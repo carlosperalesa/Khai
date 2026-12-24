@@ -85,7 +85,7 @@ def test_nano_call_falls_back_from_gemini_to_azure(tmp_path):
     secrets = {
         'GEMINI_API_KEY': 'test-g',
         'AZURE_OPENAI_API_KEY': 'test-a',
-        'AZURE_OPENAI_DEPLOYMENT': 'gpt-5.6-luna',
+        'AZURE_OPENAI_DEPLOYMENT': 'gpt-6-luna',
     }
     gw = LLMManager(config_dir=str(tmp_path), data_dir=str(tmp_path / 'data'),
                     secrets=secrets, provider_db=str(tmp_path / 'diag.sqlite3'))
@@ -95,7 +95,7 @@ def test_nano_call_falls_back_from_gemini_to_azure(tmp_path):
     gw._generate_gemini = MagicMock(side_effect=RuntimeError('gemini down'))
     gw._generate_azure = MagicMock(return_value='AZURE_FALLBACK_OK')
     assert gw._nano_call('generate', 'hola', None, {}) == 'AZURE_FALLBACK_OK'
-    assert gw._generate_azure.call_args.args[2]['model'] == 'gpt-5.6-luna'
+    assert gw._generate_azure.call_args.args[2]['model'] == 'gpt-6-luna'
 
     # Terminal content rejection must NOT bypass to Azure
     gw._load_status = MagicMock(return_value={})

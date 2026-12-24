@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 import yaml
 from app.voice.files import read_regular
+from app.voice.secrets import is_reserved_core_key
 from app.kernel.database import connection, migrate
 from app.kernel.execution_authority import UnconfirmedDispatch
 from app.kernel.journal import TERMINAL
@@ -71,7 +72,6 @@ class ExternalGateway:
         'notifications/initialized',
         'ping',
         'tools/list',
-        'tools/call',
         'resources/list',
         'resources/templates/list',
         'resources/read',
@@ -401,6 +401,8 @@ class ExternalGateway:
             secret_key = spec.get('credential')
             value = None
             if secret_key:
+                if is_reserved_core_key(secret_key):
+                    raise PermissionError('Core infrastructure credentials cannot be used by external services')
                 if getattr(self, 'oauth', None) is not None:
                     value = self.oauth.ensure_fresh_access_token(secret_key)
                 if not value:

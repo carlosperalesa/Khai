@@ -1,11 +1,19 @@
 """Single conversational router; tool calls are validated before Core dispatch."""
+from datetime import datetime
 import json
 import logging
+import unicodedata
 from pydantic import ValidationError
 from app.mind.turn import AssistantTurn
 from app.pixy.control import BudgetExceeded
 
 logger = logging.getLogger("Mind")
+
+
+def _normalize_text(text: str) -> str:
+    decomposed = unicodedata.normalize('NFKD', str(text or ''))
+    no_marks = ''.join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return ' '.join(no_marks.casefold().split())
 
 
 def _sync_inline_preferences(text: str, memory) -> None:
@@ -54,20 +62,6 @@ def _sync_inline_preferences(text: str, memory) -> None:
             memory.set_preference('user_units', 'imperial')
 
 
-def _is_cognitive_discrepancy(text: str) -> bool:
-    if not text:
-        return False
-    low = text.lower()
-    patterns = (
-        'no me vuelvas a dar', 'no me des', 'no vuelvas a', 'está mal', 'esta mal',
-        'te equivocaste', 'te has equivocado', 'temperatura incorrecta', 'no tiene sentido',
-        'resultado incorrecto', 'resultado erróneo', 'eso no es lo que pedí',
-        'no era lo que pedí', 'faltó el viento', 'falta el viento', 'dámelo en celsius',
-        'dámelo en grados celsius', 'en celsius por favor'
-    )
-    return any(p in low for p in patterns)
-
-
 MAX_REASONING_STEPS = 4
 INLINE_READ_TOOLS = {'search_memory', 'get_recent_tasks', 'inspect_senses'}
 
@@ -101,17 +95,28 @@ class Mind:
     def process_message(self, message, task_context=None, persist=True,
                         conversation_history=None, questions=None):
         history = (conversation_history if conversation_history is not None
-                   else self.memory.get_chat_history(limit=12))
+                   else self.memory.get_chat_history())
 
         learnings = []
-        if self.dreams and hasattr(self.dreams, 'get_active_learnings'):
+        if self.dreams and callable(getattr(self.dreams, 'get_relevant_learnings', None)):
             try:
-                learnings = self.dreams.get_active_learnings(context_limit=5)
+                res = self.dreams.get_relevant_learnings(message, limit=6)
+                if isinstance(res, list):
+                    learnings = res
+            except Exception:
+                learnings = []
+        if not learnings and self.dreams and callable(getattr(self.dreams, 'get_active_learnings', None)):
+            try:
+                res = self.dreams.get_active_learnings(context_limit=5)
+                if isinstance(res, list):
+                    learnings = res
             except Exception:
                 learnings = []
         if not learnings and hasattr(self.memory, 'get_dynamic_guidelines'):
             try:
-                learnings = self.memory.get_dynamic_guidelines()[:5]
+                res = self.memory.get_dynamic_guidelines()[:5]
+                if isinstance(res, list):
+                    learnings = res
             except Exception:
                 learnings = []
 
@@ -122,7 +127,14 @@ class Mind:
                 + "\n".join(f"- {l}" for l in learnings) + "\n"
             )
 
-        caps_block = ""
+        user_tz = 'America/Santiago'
+        if hasattr(self.memory, 'get_user_profile'):
+            try:
+                user_tz = (self.memory.get_user_profile() or {}).get('timezone') or user_tz
+            except Exception:
+                pass
+        now_str = datetime.now().strftime('%Y-%m-%d %H:%M')
+        caps_block = f"\nFECHA Y HORA ACTUAL DEL SISTEMA: {now_str} (zona horaria del usuario: {user_tz})\n"
         if callable(self.capabilities_provider):
             try:
                 snapshot = self.capabilities_provider() or {}
@@ -134,14 +146,19 @@ class Mind:
                     f"{item['skill_id']} (cap={item.get('capability')}, prov={item.get('provider')})"
                     for item in (snapshot.get('active_skills') or [])
                 ]
-                caps_block = (
-                    "\nCAPACIDADES Y CONEXIONES REALES DE KHAI (observadas en vivo por Senses/Voice):\n"
+                svc_lines = [
+                    f"{s.get('service_id')}.{s.get('operation')} ({s.get('effect', 'read')})"
+                    for s in (snapshot.get('approved_services') or [])
+                ]
+                caps_block += (
+                    "CAPACIDADES Y CONEXIONES REALES DE KHAI (observadas en vivo por Senses/Voice):\n"
                     f"- Conexiones OAuth (portal oficial de login vía /connect o connect_oauth): {'; '.join(oauth_lines) or 'ninguna'}\n"
+                    f"- Servicios aprobados en Voice: {'; '.join(svc_lines) or 'ninguno'}\n"
                     f"- Skills activas: {'; '.join(skill_lines) or 'ninguna'}\n"
                     f"- Comandos: {', '.join(snapshot.get('commands') or [])}\n"
                 )
             except Exception:
-                caps_block = ""
+                pass
 
         system = (
             self.memory.get_system_prompt()
@@ -165,8 +182,14 @@ class Mind:
             "Si el usuario dice 'solucionalo', 'arréglalo' o pide resolver una tarea en estado FAILED o EXHAUSTED, usa recover_task(task_id, reason) en vez de revise_task. "
             "Para mensajes cortos dependientes del contexto previo (ej. 'Hoy' justo después de conectar Outlook o preguntar qué día revisar en el calendario), resuelve el objetivo completo usando HISTORIAL y CAPACIDADES (NO lances una tarea huérfana 'Hoy' sin contexto). "
             "NUNCA uses revise_task para absorber una intención nueva (conectar otro proveedor, guardar una preferencia global, consultar el estado o abrir un tema distinto): usa revise_task únicamente para corregir la entrega del mismo objetivo y servicio. "
+            "Si el usuario hace una consulta nueva relacionada con otro día, otra ciudad u otro dato (ej. '¿Y para hoy?', '¿Y en Valparaíso?', '¿Y mañana?') tras recibir una respuesta anterior, usa SIEMPRE start_task (NO revise_task sobre la tarea anterior). "
             "Para investigar antes de responder o despachar acciones puedes usar estas herramientas internas de solo lectura (hasta 4 pasos en el mismo turno): "
-            "search_memory(query, limit), get_recent_tasks(limit), inspect_senses(resource) — donde resource puede ser 'oauth', 'capabilities', 'health', 'heart', 'brain', 'network', 'security' o 'pixy'. "
+            "search_memory(query, limit), get_recent_tasks(limit), inspect_senses(resource) — donde resource puede ser 'oauth', 'capabilities', 'dreams', 'scheduler', 'health', 'heart', 'brain', 'network', 'security' o 'pixy'. "
+            "Para RECORDATORIOS y TAREAS PROGRAMADAS (puntuales o recurrentes), usa SIEMPRE create_reminder / list_reminders / cancel_reminder / snooze_reminder (NUNCA start_task ni crear una skill): "
+            "- Recordatorio de texto puntual o recurrente: create_reminder(message, kind='reminder', effect='none', delay_minutes|run_at_iso|cron_expr|interval_minutes, timezone). "
+            "- Tarea o rutina programada que debe ejecutar una acción/consulta (ej. 'todos los días a las 8:00 dime el clima' o 'mañana a las 10 borra el correo X'): create_reminder(message, kind='task', effect='read'|'write', ...). Usa effect='write' SIEMPRE que la acción modifique/envíe/borre algo externo (así Khai pedirá confirmación antes de cada disparo). "
+            "- Para cron_expr usa formato estándar de 5 campos (min hora dia mes dia_semana, ej. '0 8 * * *' diario a las 8:00, '30 9 * * 1-5' lunes a viernes 9:30). "
+            "Si el usuario pregunta qué has aprendido últimamente o qué lecciones tienes activas o pendientes, usa inspect_senses('dreams') (y opcionalmente search_memory) para mostrar claramente las lecciones activas, las pendientes de aprobación y su evidencia real (task_id/case_id/version_id), indicando que puede aprobarlas, corregirlas u olvidarlas mediante `/p`. "
             "Si el usuario pregunta qué capacidades, integraciones, comandos o conexiones OAuth tienes o en qué estado están, usa inspect_capabilities() o responde usando el bloque CAPACIDADES Y CONEXIONES REALES DE KHAI sin negar que existen. "
             "Interpreta objetivos como capacidad, lista dinámica de proveedores (`providers`) y objetivo: no inventes proveedores que el usuario no mencionó, ni limites a un solo proveedor. "
             "Inyecta dinámicamente en `providers` TODOS los proveedores mencionados por el usuario (0, 1, 2 o los que sean, sin listas fijas): si mencionó 1 ponlo en `provider` y `providers: [slug]`; si mencionó 2 o más (ej. Google y Microsoft), pon todos en `providers` y deja `provider: null`; si no mencionó ninguno, deja `providers: []` y `provider: null`. "
@@ -187,7 +210,9 @@ class Mind:
             'get_task_status(task_id), cancel_task(task_id), answer_question(question_id,answer), '
             'get_system_status(), set_default_provider(capability,provider), set_user_preference(key,value), '
             'connect_oauth(service_key), inspect_capabilities(), search_memory(query,limit), get_recent_tasks(limit), inspect_senses(resource), '
-            'select_provider(task_id,provider), resolve_scope(task_id,answer), recover_task(task_id,reason). '
+            'select_provider(task_id,provider), resolve_scope(task_id,answer), recover_task(task_id,reason), '
+            'create_reminder(message,kind,effect,run_at_iso,delay_minutes,cron_expr,interval_minutes,timezone), '
+            'list_reminders(), cancel_reminder(job_id), snooze_reminder(job_id,delay_minutes,run_at_iso). '
             'El esquema estructurado adjunto limita los campos y tipos.'
         )
         base_prompt = (
@@ -214,28 +239,34 @@ class Mind:
                     response_schema=AssistantTurn.model_json_schema(), system_instruction=system,
                     temperature=0)
                 turn = self._validate_response(raw)
-                if (turn.tool_calls and turn.tool_calls[0].name in INLINE_READ_TOOLS
+                if (turn.tool_calls and all(tc.name in INLINE_READ_TOOLS for tc in turn.tool_calls)
                         and step < MAX_REASONING_STEPS - 1):
-                    tc = turn.tool_calls[0]
-                    tc_args = tc.arguments.model_dump()
-                    fingerprint = (tc.name, json.dumps(tc_args, sort_keys=True, ensure_ascii=False))
-                    if any(item.get('_fp') == fingerprint for item in reasoning_trace):
+                    ran_any = False
+                    for tc in turn.tool_calls:
+                        tc_args = tc.arguments.model_dump()
+                        fingerprint = (tc.name, json.dumps(tc_args, sort_keys=True, ensure_ascii=False))
+                        if any(item.get('_fp') == fingerprint for item in reasoning_trace):
+                            continue
+                        try:
+                            observation = self._run_read_tool(tc.name, tc_args)
+                        except Exception as tool_exc:
+                            observation = {'error': f'{type(tool_exc).__name__}: {tool_exc}'}
+                        reasoning_trace.append({
+                            '_fp': fingerprint,
+                            'tool': tc.name,
+                            'arguments': tc_args,
+                            'result': observation,
+                        })
+                        ran_any = True
+                    if not ran_any:
                         break
-                    try:
-                        observation = self._run_read_tool(tc.name, tc_args)
-                    except Exception as tool_exc:
-                        observation = {'error': f'{type(tool_exc).__name__}: {tool_exc}'}
-                    reasoning_trace.append({
-                        '_fp': fingerprint,
-                        'tool': tc.name,
-                        'arguments': tc_args,
-                        'result': observation,
-                    })
                     continue
                 break
 
+            norm_message = _normalize_text(message)
             for update in turn.preference_updates:
-                if update.source_text not in message:
+                norm_src = _normalize_text(update.source_text)
+                if not norm_src or norm_src not in norm_message:
                     raise ValueError('La preferencia carece de evidencia literal del propietario')
             for update in turn.preference_updates:
                 self.memory.set_user_profile(**{update.key: update.value})
@@ -243,12 +274,21 @@ class Mind:
                 curated = getattr(self.memory, 'curated', None)
                 if curated is not None:
                     try:
-                        curated.append_bullet(
-                            'USER',
-                            f"{update.key}: {update.value}",
-                            authorized_by='mind:explicit_user_preference',
-                            reason='preference_update',
-                        )
+                        if hasattr(curated, 'upsert_key'):
+                            curated.upsert_key(
+                                'USER',
+                                update.key,
+                                update.value,
+                                authorized_by='mind:explicit_user_preference',
+                                reason='preference_update',
+                            )
+                        else:
+                            curated.append_bullet(
+                                'USER',
+                                f"{update.key}: {update.value}",
+                                authorized_by='mind:explicit_user_preference',
+                                reason='preference_update',
+                            )
                     except Exception:
                         pass
             intent = turn.intent()

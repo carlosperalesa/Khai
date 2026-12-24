@@ -47,6 +47,7 @@ async def lifespan(app):
         manager.journal.interrupt_open()
         manager.heart.recovery.reconcile_interrupted()
         manager.coordinator = Coordinator(manager)
+        manager.coordinator.reconcile_interrupted()
         manager.coordinator.lock = owner_lock
         if hasattr(manager, 'heart') and hasattr(manager.heart, 'recovery') and manager.heart.recovery:
             manager.heart.recovery.coordinator = manager.coordinator
@@ -116,13 +117,19 @@ def authenticated_private_context(data, user_id):
     return source, text, str(user_id), str(chat['id'])
 
 
+_SECRET_CMD_RE = re.compile(r'(?:^|\s+)(/us|/pas|/api)(?:@[a-zA-Z0-9_]+)?(?=\s|$)', flags=re.IGNORECASE)
+
+
+def _contains_secret_command(text):
+    return bool(text and _SECRET_CMD_RE.search(text))
+
+
 def secret_command(manager, text, user_id, chat_id):
-    command_name = text.split(maxsplit=1)[0].lower() if text else ''
-    if command_name not in {'/us', '/pas', '/api'}:
+    if not _contains_secret_command(text):
         return None
     if chat_id is None:
         raise PermissionError('La captura de credenciales requiere un chat privado')
-    matches = list(re.finditer(r'(?:^|\s+)(/us|/pas|/api)(?=\s|$)', text, flags=re.IGNORECASE))
+    matches = list(_SECRET_CMD_RE.finditer(text))
     if not matches:
         raise ValueError('Captura de credencial inválida')
     pairs = []
@@ -153,7 +160,7 @@ def _command_name(text):
 
 def urgent_command(text):
     name = _command_name(text)
-    return name in {'/cancel', '/stop', '/health', '/restart', '/mode', '/m', '/mode?', '/m?',
+    return name in {'/cancel', '/stop', '/health', '/restart', '/dream', '/mode', '/m', '/mode?', '/m?',
                     '/models', '/models?', '/model', '/model?',
                     '/connect', '/connect?',
                     '/chats', '/c', '/new', '/clear', '/delete', '/rename', '/r',
@@ -190,13 +197,12 @@ def _process_ordinary(manager, source, trace_id, text):
     token = current_turn.set(turn)
     try:
         with trace_scope(trace_id):
-            decision_text = text
-            if _command_name(text) in {'/p', '/pixy'}:
-                decision_text = text.partition(' ')[2].strip()
-                if not decision_text or decision_text.split()[0].casefold() not in {'y','yes','s?','si','n','no'}:
-                    decision_text = ''
-            result = (c.handle_reply(source, decision_text, turn['conversation_id'], turn['reply_to'])
-                      if decision_text and not decision_text.startswith('/') else None)
+            cmd_name = _command_name(text)
+            if cmd_name in {'/p', '/pixy'}:
+                result = None
+            else:
+                result = (c.handle_reply(source, text, turn['conversation_id'], turn['reply_to'])
+                          if text and not text.startswith('/') else None)
             if result is not None and result.handled:
                 c.conversations.complete(source, {'task_id': result.task_id, 'result': result.text})
                 if result.text:
@@ -256,7 +262,7 @@ def command(manager, source, text):
 
 def _format_health(manager):
     if not hasattr(manager, 'heart') or manager.heart is None:
-        return 'Heart no está disponible.'
+        return 'Mi diagnóstico interno no está disponible en este momento.'
     if hasattr(manager.heart, 'run_diagnostic_fast'):
         report = manager.heart.run_diagnostic_fast()
         vitals = report.get('vitals') or {}
@@ -265,7 +271,7 @@ def _format_health(manager):
         db_summary = ', '.join(f'{k}={v}' for k, v in sorted(dbs.items())) or 'sin bases'
         free_gb = round((vitals.get('disk_free') or 0) / (1024 ** 3), 2)
         overall = 'ok' if vitals.get('status') == 'ok' and integrity.get('status') == 'ok' else 'alerta'
-        return (f"Estado Heart: {overall} | RAM: {vitals.get('ram_percent', '?')}% | "
+        return (f"Estado del sistema: {overall} | RAM: {vitals.get('ram_percent', '?')}% | "
                 f"Disco: {vitals.get('disk_percent', '?')}% ({free_gb} GB libres) | "
                 f"SQLite ({integrity.get('status', '?')}): {db_summary}")
     return str(manager.heart.check_integrity())
@@ -279,6 +285,19 @@ def _command(manager, source, text):
     name = _command_name(text)
     if name in {'/help', '/?'}:
         return {'text': HELP_TEXT, 'buttons': HELP_BUTTONS}
+    if name == '/dream':
+        dreams = getattr(manager, 'dreams', None)
+        if dreams is None or not hasattr(dreams, 'consolidate_sleep'):
+            return 'Dreams no está disponible en este momento.'
+        cycle = dreams.consolidate_sleep(max_episodes=20, limit_proposals=5)
+        proposals = cycle.get('proposals') or []
+        if not proposals:
+            return cycle['summary'] + '\nNo hay lecciones pendientes nuevas para revisar.'
+        lines = [cycle['summary'], '', 'Lecciones preparadas para revisión:']
+        for item in proposals:
+            lines.append(f"- {item['lesson_id']} [{item['scope']}]: {item['lesson']}")
+        lines.append('Puedes revisar o aprobar las lecciones con /p.')
+        return '\n'.join(lines)
     if name in {'/models', '/models?', '/model', '/model?'}:
         llm = getattr(manager, 'llm', None)
         gateway = getattr(llm, '_gateway', None) or getattr(llm, 'gateway', None) or llm
@@ -314,18 +333,27 @@ def _command(manager, source, text):
         return (
             f"Abre este enlace de un solo uso (válido por 10 min) para conectar {session['label']}:\n"
             f"{session['url']}\n\n"
-            "Inicia sesión en la pantalla oficial del proveedor; Voice guardará los tokens de forma privada."
+            "Inicia sesión en la pantalla oficial del proveedor; guardaré los tokens de forma privada."
         )
     if name in {'/mode', '/m', '/mode?', '/m?'}:
+        arg = '?' if name.endswith('?') else (parts[1].strip() if len(parts) >= 2 else '?')
+        spec = resolve_model(arg) if arg not in {'?', 'nano', 'low', 'mid', 'high', 'h', 'm', 'l', 'medium'} else None
+        if spec is not None:
+            llm = getattr(manager, 'llm', None)
+            gateway = getattr(llm, '_gateway', None) or getattr(llm, 'gateway', None) or llm
+            if hasattr(gateway, 'set_active_api_model'):
+                gateway.set_active_api_model(spec['id'])
+            return (f"Modelo activo: Nivel {spec['level']} ({spec['tier']}) — {spec['id']}\n"
+                    f"{spec['cost']} | {spec['summary']}")
         ctrl = getattr(manager, 'brain', None) or getattr(manager, 'dolphin', None) or getattr(manager, 'llm', None)
         if ctrl is None or not hasattr(ctrl, 'set_mode'):
             raise ValueError('Controlador de inferencia no configurado')
-        arg = '?' if name.endswith('?') else (parts[1].lower() if len(parts) >= 2 else '?')
+        arg_low = arg.lower()
         aliases = {'h': 'high', 'm': 'mid', 'l': 'low', 'medium': 'mid'}
-        target_mode = aliases.get(arg, arg)
+        target_mode = aliases.get(arg_low, arg_low)
         if not getattr(manager, 'model_transitions', None) and target_mode in {'low', 'mid', 'high'} and hasattr(c, 'notify') and c.notify:
             c.notify(f"[Conectando con Modo {target_mode}]")
-        raw_res = ctrl.set_mode(arg, notifier=getattr(c, 'notify', None))
+        raw_res = ctrl.set_mode(arg_low, notifier=getattr(c, 'notify', None))
         if isinstance(raw_res, str):
             raw_res = re.sub(r'\s*ID:\s*transition_[a-f0-9]{32}\.?', '', raw_res)
             raw_res = re.sub(r':\s*transition_[a-f0-9]{32}\.', '.', raw_res)
@@ -519,9 +547,9 @@ async def oauth_callback(provider_group: str, request: Request, code: str = None
     if getattr(manager, 'coordinator', None) is not None:
         msg = (
             f"Conexión OAuth completada para {result['label']}. "
-            + ("Renovación automática activa (refresh_token guardado en Voice)."
+            + ("Renovación automática activa (token de renovación guardado de forma privada)."
                if result.get('has_refresh_token')
-               else "Token guardado en Voice.")
+               else "Token guardado de forma privada.")
         )
         try:
             await asyncio.to_thread(manager.coordinator.notify, msg)
@@ -557,7 +585,7 @@ async def webhook(request: Request):
         with trace_scope(trace_id):
             source, text, user_id, chat_id = authenticated_private_context(
                 data, manager.telegram.user_id)
-            if text.split(maxsplit=1)[0].lower() in {'/us', '/pas', '/api'}:
+            if _contains_secret_command(text):
                 journal = getattr(manager.coordinator, 'journal', None)
                 scope = (journal.scope('interaction', source, trace_id=trace_id, source=source)
                          if journal is not None else nullcontext())

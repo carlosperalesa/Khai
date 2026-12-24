@@ -24,6 +24,11 @@ banned_qualified_calls:
 
 # Módulos estrictamente prohibidos para su importación (riesgo de escape del contenedor).
 banned_imports:
+  - "subprocess"
+  - "ctypes"
+  - "multiprocessing"
+  - "importlib"
+  - "builtins"
   - "pty"
   - "shlex"
 

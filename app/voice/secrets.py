@@ -8,6 +8,43 @@ from pathlib import Path
 from dotenv import dotenv_values
 
 
+RESERVED_CORE_KEYS = frozenset({
+    'PROXY_TOKEN',
+    'TELEGRAM_BOT_TOKEN',
+    'TELEGRAM_WEBHOOK_SECRET',
+    'TELEGRAM_USER_ID',
+    'GEMINI_API_KEY',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'DEEPSEEK_API_KEY',
+    'GROQ_API_KEY',
+    'OPENROUTER_API_KEY',
+    'KHAI_DOLPHIN_URL',
+    'KHAI_RUNTIME',
+    'DATA_DIR',
+    'BRAVE_API_KEY',
+    'TAVILY_API_KEY',
+    'SERPER_API_KEY',
+    'GCE_CREDENTIALS',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+})
+
+RESERVED_CORE_PREFIXES = (
+    'TELEGRAM_',
+    'PROXY_',
+    'KHAI_',
+    'GOOGLE_APPLICATION_',
+)
+
+
+def is_reserved_core_key(key):
+    """Return True if key belongs to Core infrastructure and must never be used by external services."""
+    if not isinstance(key, str):
+        return False
+    upper = key.strip().upper()
+    return upper in RESERVED_CORE_KEYS or any(upper.startswith(p) for p in RESERVED_CORE_PREFIXES)
+
+
 def migrate_secrets(data_dir, legacy):
     """Copy once without overwriting either source; never display credential values."""
     target = Path(data_dir)/'voice'/'secrets.env'

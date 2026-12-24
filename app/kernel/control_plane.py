@@ -589,6 +589,10 @@ class ControlPlane:
                 conn.execute('UPDATE control_tasks SET document=? WHERE id=?',
                              (json.dumps(updated), updated['id']))
             else:
+                cur_cid = self.journal.current()
+                parent = self.journal.get(cur_cid, conn=conn) if cur_cid else None
+                if parent and parent.get('trace_id'):
+                    updated['trace_id'] = parent['trace_id']
                 conn.execute('INSERT INTO control_tasks VALUES (?,?,?)',
                              (updated['id'], updated['source'], json.dumps(updated)))
             self.tasks._queue_event(conn, updated, 'recovery_dispatched')

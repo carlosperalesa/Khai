@@ -32,8 +32,11 @@ class RequirementsPlanner:
             if user_context else ''
         )
         prompt = (
-            'Antes de crear o ejecutar una herramienta, identifica solo datos que falten '
+            'Antes de crear o ejecutar una herramienta, identifica solo datos de entrada que falten '
             'para satisfacer el objetivo. No inventes valores ni hagas preguntas de permisos. '
+            'Khai ejecutará una skill/herramienta contra el servicio externo aprobado para obtener los datos; '
+            'NUNCA le pidas al propietario que copie o comparta los datos que la herramienta va a consultar '
+            '(correos, eventos, clima, archivos) ni digas que no tienes acceso a su cuenta. '
             'Devuelve JSON siguiendo esta plantilla:\n'
             + json.dumps(template, ensure_ascii=False) + '\n'
             'Si la petición ya es completa o se resuelve con el contexto conocido del usuario, devuelve {"questions": []}. Máximo cuatro '

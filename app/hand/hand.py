@@ -210,9 +210,10 @@ class Hand:
         user_profile = memory.get_user_profile() if memory is not None and hasattr(memory, 'get_user_profile') else {}
         prev_code = str(task.get('code', ''))
         planned_spec = task.get('planned_skill_spec') or {}
-        if not prev_code and planned_spec.get('previous_version_id'):
+        prev_vid = planned_spec.get('previous_version_id') or (task.get('evolution') or {}).get('version_id')
+        if not prev_code and prev_vid:
             try:
-                prev_ver = self.version(planned_spec['previous_version_id'])
+                prev_ver = self.version(prev_vid)
                 prev_dir = self.root / (prev_ver['skill_name'] if prev_ver['status'] == 'active' else '.' + prev_ver['skill_name'])
                 prev_main = prev_dir / 'app' / 'main.py'
                 if prev_main.is_file():
@@ -257,7 +258,7 @@ Resultado/rechazo anterior: {str(task.get('feedback', ''))}
 Alcance confirmado por el propietario: {json.dumps((task.get('scope_revisions') or [{}])[-1], ensure_ascii=False)}
 Contrato de acción planificada: {json.dumps(planned_spec, ensure_ascii=False)}
 Código anterior: {prev_code}
-Notas de episodios relevantes: {json.dumps(self._episode_context(task['request']), ensure_ascii=False)}
+Lecciones técnicas previas y episodios relevantes (evitar repetir errores ya resueltos): {json.dumps(self._episode_context(task['request'], task=task), ensure_ascii=False)}
 '''
         result, run_id = self.agent.run(task.get('id'), 'Construye la skill solicitada.', prompt, [
             {'name': 'web_search', 'description': 'Investiga documentación pública y devuelve fuentes.',
@@ -284,11 +285,48 @@ Notas de episodios relevantes: {json.dumps(self._episode_context(task['request']
         self.last_agent_run_id = run_id
         return result['code'], result['mode'], result['dependencies']
 
-    def _episode_context(self, query):
+    def _episode_context(self, query, task=None):
+        result = []
+        dreams = getattr(getattr(self, 'manager', None), 'dreams', None)
+        scopes = []
+        if isinstance(task, dict):
+            for key in ('requested_provider', 'skill_name'):
+                val = str(task.get(key) or '').strip().lower()
+                if val and val not in scopes:
+                    scopes.append(val)
+            for prov in (task.get('requested_providers') or []):
+                val = str(prov or '').strip().lower()
+                if val and val not in scopes:
+                    scopes.append(val)
+            for svc in (task.get('services') or []):
+                if isinstance(svc, dict):
+                    sid = str(svc.get('service_id') or '').strip().lower()
+                    if sid and sid not in scopes:
+                        scopes.append(sid)
+        if dreams is not None and hasattr(dreams, 'get_technical_lessons'):
+            try:
+                for lesson in dreams.get_technical_lessons(query=query, scopes=scopes, limit=6):
+                    result.append({
+                        'kind': 'technical_lesson',
+                        'lesson_id': lesson['lesson_id'],
+                        'scope': lesson['scope'],
+                        'status': lesson['status'],
+                        'lesson': lesson['lesson'],
+                        'evidence_refs': lesson.get('evidence_refs') or [],
+                    })
+            except Exception:
+                pass
         memory = getattr(getattr(self, 'manager', None), 'memory', None)
         if memory is not None and hasattr(memory, 'search_episode_notes'):
-            return memory.search_episode_notes(query, limit=5)
-        return []
+            try:
+                for ep in memory.search_episode_notes(query, limit=4):
+                    summary = str(ep.get('summary') or '').strip()
+                    if summary.lower().startswith('fallo técnico en ') and 'evidencia conservada para heart' in summary.lower():
+                        continue
+                    result.append(ep)
+            except Exception:
+                pass
+        return result
 
     @staticmethod
     def _finish_code(args, caps, planned=None):
@@ -387,7 +425,9 @@ Notas de episodios relevantes: {json.dumps(self._episode_context(task['request']
             return validate_skill_spec(spec)
         except BudgetExceeded:
             raise
-        except Exception:
+        except Exception as exc:
+            import logging as _logging
+            _logging.getLogger(__name__).warning('Hand.describe falló para %s (%s): %s', name, type(exc).__name__, exc)
             return None
 
     @_hand_audit
@@ -455,6 +495,7 @@ Notas de episodios relevantes: {json.dumps(self._episode_context(task['request']
                   "Si el servicio requiere API key o autenticación, NO la pases como parámetro en la URL; declara 'credential_ref' con el nombre de la variable de entorno en mayúsculas (ej. 'PROVIDER_API_KEY') y 'credential_header' (ej. 'x-api-key'). "
                   "Si el proveedor coincide con una conexión OAuth listada abajo, usa EXACTAMENTE su 'service_key' como 'service_id' y su 'access_token_env' como 'credential_ref' (con 'Authorization' y 'Bearer '). "
                   "Si ya existe un servicio aprobado abajo que satisface el proveedor y el objetivo (por ejemplo un endpoint gratuito/estándar compatible con parámetros por nombre como 'q'), reutilízalo con los mismos campos en finish_descriptor. "
+                  "Cuando un proveedor ofrece un endpoint gratuito estándar (p. ej. `/data/2.5/forecast` con parámetro `q`, `units`, `lang`) frente a uno de suscripción pagada (p. ej. `/data/3.0/onecall`), elige siempre el endpoint gratuito estándar compatible con la API key ya existente. "
                   "Ejemplo ilustrativo de estructura: " + json.dumps(template, ensure_ascii=False) +
                   "\nConexiones OAuth disponibles en Voice: " + json.dumps(oauth_hints, ensure_ascii=False) +
                   "\nServicios ya aprobados compatibles con este proveedor: " + json.dumps(existing_for_provider, ensure_ascii=False) +
@@ -462,7 +503,7 @@ Notas de episodios relevantes: {json.dumps(self._episode_context(task['request']
                   "\nProveedor solicitado por el propietario (RESPETAR ESTRICTAMENTE, NO sustituir): " + str(task.get('requested_provider') or 'no especificado') +
                   "\nCapacidad solicitada: " + str(task.get('requested_capability') or 'no especificada') +
                   "\nError o evidencia anterior: " + str(task.get('feedback') or 'ninguno') +
-                  "\nNotas relevantes: " + json.dumps(self._episode_context(task['request']), ensure_ascii=False))
+                  "\nLecciones técnicas previas y notas relevantes (evitar repetir errores ya resueltos): " + json.dumps(self._episode_context(task['request'], task=task), ensure_ascii=False))
         result, run_id = self.agent.run(task.get('id'), 'Investiga y declara el servicio necesario.', prompt, [
             {'name': 'web_search', 'description': 'Busca documentación pública con fuentes verificables.',
              'parameters': {'type': 'object', 'properties': {'query': {'type': 'string'}},

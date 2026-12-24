@@ -6,6 +6,7 @@ import time
 from urllib.parse import urlsplit
 
 from app.kernel.database import connection, migrate
+from app.voice.secrets import is_reserved_core_key
 
 
 IDENTIFIER = re.compile(r'^[a-z][a-z0-9_-]{0,63}$')
@@ -75,6 +76,8 @@ def validate_descriptor(spec):
     if spec['credential_ref'] is not None and (
             not isinstance(spec['credential_ref'], str) or not SECRET_REF.fullmatch(spec['credential_ref'])):
         raise ValueError('Credential must be a reference, never a value')
+    if spec['credential_ref'] is not None and is_reserved_core_key(spec['credential_ref']):
+        raise ValueError('Reserved core credential cannot be referenced by a service descriptor')
     if (not isinstance(spec['credential_header'], str)
             or not re.fullmatch(r'[A-Za-z][A-Za-z0-9-]{0,63}', spec['credential_header'])
             or spec['credential_header'].lower() in {'host', 'content-length', 'transfer-encoding'}):
@@ -184,8 +187,8 @@ class ServiceRegistry:
                 raise ValueError('Service proposal already decided')
             spec = json.loads(row['descriptor'])
             validate_descriptor(spec)
-            if approve and spec['effect'] == 'write' and decided_by.startswith('system:'):
-                raise PermissionError('A write summary requires owner review by Pixy')
+            if approve and decided_by.startswith('system:'):
+                raise PermissionError('Service descriptors require owner review by Pixy')
             if approve:
                 conn.execute("UPDATE service_descriptors SET status='superseded' "
                              "WHERE service_id=? AND operation=? AND status='approved'",

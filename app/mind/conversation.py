@@ -453,11 +453,16 @@ class ConversationStore:
                          (json.dumps({'call_id': call_id, 'tool_call': call, 'status': 'pending'}), source))
         return call_id
 
-    def history(self, sid, exclude_source=None, limit=16, max_chars=16000):
+    def history(self, sid, exclude_source=None, limit=None, max_chars=24000):
         with connection(self.path) as conn:
-            rows = conn.execute('SELECT role,content,task_id FROM conversation_messages '
-                                'WHERE conversation_id=? AND source!=? ORDER BY id DESC LIMIT ?',
-                                (sid, exclude_source or '', limit)).fetchall()
+            if limit is not None:
+                rows = conn.execute('SELECT role,content,task_id FROM conversation_messages '
+                                    'WHERE conversation_id=? AND source!=? ORDER BY id DESC LIMIT ?',
+                                    (sid, exclude_source or '', int(limit))).fetchall()
+            else:
+                rows = conn.execute('SELECT role,content,task_id FROM conversation_messages '
+                                    'WHERE conversation_id=? AND source!=? ORDER BY id DESC',
+                                    (sid, exclude_source or '')).fetchall()
         result, used = [], 0
         for row in rows:
             item = dict(row)

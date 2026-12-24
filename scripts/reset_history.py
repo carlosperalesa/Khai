@@ -16,7 +16,8 @@ import tempfile
 
 KEEP = {'component_migrations', 'schema_migrations', 'preferences', 'versions', 'skill_specs',
         'skill_origins', 'pixy_skill_approvals', 'pixy_audits', 'service_descriptors',
-        'rules', 'dynamic_guidelines', 'hypotheses', 'hypothesis_contexts', 'skills_library'}
+        'rules', 'dynamic_guidelines', 'hypotheses', 'hypothesis_contexts', 'skills_library',
+        'identity_revisions', 'memory_revisions'}
 HISTORY = {'control_tasks', 'tasks', 'steps', 'conversation_messages', 'conversations',
            'pixy_authorizations', 'voice_outbox', 'voice_inbox', 'recovery_cases',
            'gateway_receipts', 'observations', 'task_observations', 'journal_cycles'}
@@ -113,7 +114,8 @@ def reset(root, apply=False, validate=False):
         raise ValueError('Control database is missing')
     with closing(sqlite3.connect(control.as_uri() + '?mode=ro', uri=True)) as conn:
         retained = conn.execute("SELECT skill_name,artifact_hash FROM versions WHERE status='active'").fetchall()
-    preserve = {root/'voice/secrets.env', root/'mind/identity.yaml', root/'memory/agent.md', root/'mind/agent.md'}
+    preserve = {root/'voice/secrets.env', root/'mind/identity.yaml', root/'mind/USER.md',
+                root/'mind/MEMORY.md', root/'memory/agent.md', root/'mind/agent.md'}
     protected_roots = [root/'certs', root/'voice/dependencies']
     for name, expected in retained:
         folder = root/'hand'/name

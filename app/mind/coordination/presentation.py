@@ -67,7 +67,7 @@ def normalize_manifest(raw, default_purpose):
     if not caps and any(kw in lower_purpose for kw in (
             'clima', 'tiempo', 'api', 'http', 'web', 'descargar', 'buscar', 'url',
             'correo', 'email', 'mail', 'noticia', 'enviar',
-            'calendario', 'agenda', 'outlook', 'google', 'microsoft', 'drive', 'mcp', 'oauth')):
+            'calendario', 'agenda', 'mcp', 'oauth')):
         caps = ['Network']
 
     return {'purpose': purpose, 'capabilities': caps}
@@ -77,6 +77,9 @@ def _humanize_missing_question(missing, schema=None):
     labels = {
         'city': 'la ciudad',
         'ciudad': 'la ciudad',
+        'country': 'el país',
+        'pais': 'el país',
+        'país': 'el país',
         'date': 'la fecha',
         'fecha': 'la fecha',
         'query': 'el término o tema a consultar',

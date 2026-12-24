@@ -329,6 +329,13 @@ class TransitionManager:
         except TransitionCancelled:
             pass  # request/cancel already closed this branch; late evidence stays attached.
         except Exception as exc:
+            if mode != 'nano' and not isinstance(exc, (RemoteOutcomeUnknown, NanoUnavailable)):
+                rollback = getattr(self.controller, '_rollback_activation', None)
+                if callable(rollback):
+                    try:
+                        rollback()
+                    except Exception:
+                        pass
             with self._lock:
                 try:
                     self._check(token)
@@ -342,7 +349,11 @@ class TransitionManager:
                 from app.mind.brain.controller import _format_error_reason
                 from app.voice.help import MODE_SELECTION_BUTTONS
                 reason = 'Nano no responde' if isinstance(exc, NanoUnavailable) else _format_error_reason(exc)
-                message = f'[Modo {mode} falló por: {reason}] Modo efectivo: {self.effective_mode()}. Elige otro modelo.'
+                eff = self.effective_mode()
+                if eff == 'nano':
+                    message = f'[Modo {mode} falló por: {reason}] [Modo nano conectado] Elige otro modelo si lo deseas.'
+                else:
+                    message = f'[Modo {mode} falló por: {reason}] Modo efectivo: {eff}. Elige otro modelo.'
                 with connection(self.path) as db:
                     queued = self._queue_notice(db, token, 'failed', message, MODE_SELECTION_BUTTONS)
                 if notifier and not queued:

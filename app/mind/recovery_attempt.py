@@ -81,6 +81,16 @@ def build_attempt(task, order):
     if reroute:
         task.update(manifest=None, recipe=None)
     task['recovery_plan_steps'] = copy.deepcopy(plan['proposed_steps'])
+    if plan['proposed_steps']:
+        has_new_skill = any(isinstance(s, dict) and s.get('new_skill') for s in plan['proposed_steps'])
+        effective_goal = instruction or task['request']
+        if instruction:
+            task['request'] = effective_goal
+        task['routing_intent'] = {
+            'action': 'ACTION_REQUIRED',
+            'extracted_goal': effective_goal,
+            'creation_requested': has_new_skill,
+        }
     if evolution:
         task['evolution'] = copy.deepcopy(evolution)
         task['planned_skill_name'] = evolution['skill_id']

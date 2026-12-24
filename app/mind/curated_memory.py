@@ -1,10 +1,14 @@
 """Curated, inspectable Markdown memory (USER.md + MEMORY.md) with SQLite revisions and rollback."""
+import logging
 import os
+import re
 import tempfile
 import time
 import uuid
 from pathlib import Path
 from app.kernel.database import connect
+
+logger = logging.getLogger(__name__)
 
 
 ALLOWED_DOCS = {
@@ -96,6 +100,7 @@ class CuratedMemory:
         if not cleaned:
             raise ValueError(f"El contenido de {ALLOWED_DOCS[key]} no puede estar vacío.")
         if len(cleaned) > MAX_DOC_CHARS:
+            logger.warning('%s excede MAX_DOC_CHARS (%d > %d); truncando al límite.', ALLOWED_DOCS[key], len(cleaned), MAX_DOC_CHARS)
             cleaned = cleaned[:MAX_DOC_CHARS].rstrip()
         revision_id = 'memrev_' + uuid.uuid4().hex[:12]
         conn = connect(self.db_path)
@@ -128,6 +133,33 @@ class CuratedMemory:
         bullet = cleaned_entry if cleaned_entry.startswith('- ') else f'- {cleaned_entry}'
         updated = (current.rstrip() + '\n' + bullet).strip() if current else bullet
         return self.update(key, updated, authorized_by=authorized_by, reason=reason or 'append_bullet')
+
+    def upsert_key(self, doc_name: str, field_key: str, value: str, *, authorized_by: str, reason: str = '') -> dict:
+        """Replace an existing '- key: ...' line or append it without duplicating keys."""
+        doc_key, _path = self._path_for(doc_name)
+        clean_key = str(field_key or '').strip()
+        clean_val = ' '.join(str(value or '').strip().split())
+        if not clean_key or not clean_val:
+            raise ValueError('Clave o valor de memoria vacío.')
+        bullet = f'- {clean_key}: {clean_val}'
+        current = self.read(doc_key)
+        pattern = re.compile(r'^\s*-\s*' + re.escape(clean_key) + r'\s*:', re.IGNORECASE)
+        lines = current.splitlines() if current else []
+        replaced = False
+        new_lines = []
+        for line in lines:
+            if pattern.match(line):
+                if not replaced:
+                    new_lines.append(bullet)
+                    replaced = True
+                continue
+            new_lines.append(line)
+        if not replaced:
+            new_lines.append(bullet)
+        updated = '\n'.join(new_lines).strip()
+        if updated == current.strip():
+            return {'doc_name': doc_key, 'filename': ALLOWED_DOCS[doc_key], 'unchanged': True, 'new_content': current}
+        return self.update(doc_key, updated, authorized_by=authorized_by, reason=reason or f'upsert:{clean_key}')
 
     def remove_matching(self, doc_name: str, text_to_forget: str, *, authorized_by: str, reason: str = '') -> dict:
         key, _path = self._path_for(doc_name)

@@ -697,13 +697,13 @@ class ReplyCoordinationMixin:
                             effect_question=question, effect_first_detail=latest['answer'])
                         self.notify(f"{task['id']}: {question}")
                         return True
-                    question = (f'Voice registró una escritura en {step["id"]}. '
+                    question = (f'Registré una operación de escritura en {step["id"]}. '
                                 '¿Qué observaste en el servicio y qué resultado esperabas? '
                                 'Con esa información te ofreceré la acción correctiva aplicable.')
                     self.store.update(task['id'], expected={'RESOLVING_SCOPE'},
                                       state='WAITING_EFFECT_DETAIL',
                                       effect_target_step=step['id'], effect_question=question,
-                                      effect_issue='Voice registró una escritura; su efecto remoto debe aclararse')
+                                      effect_issue='Se registró una operación de escritura; su efecto remoto debe aclararse')
                     self.notify(f"{task['id']}: {question}")
                     return True
                 return False

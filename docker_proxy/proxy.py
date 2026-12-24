@@ -104,9 +104,27 @@ def cancel(execution_id: str):
 
 @app.get('/docker-ps')
 def processes():
+    import json
+    import subprocess
+    containers = []
+    try:
+        proc = subprocess.run(
+            ['docker', 'ps', '-a', '--format', '{{json .}}'],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            for line in proc.stdout.splitlines():
+                line = line.strip()
+                if line:
+                    try:
+                        containers.append(json.loads(line))
+                    except Exception:
+                        pass
+    except Exception:
+        pass
     with app.state.engine.connect() as conn:
         rows = [dict(r) for r in conn.execute('SELECT id,result FROM executions ORDER BY rowid DESC LIMIT 100')]
-    return {'ps': rows}
+    return {'ps': containers if containers else rows, 'executions': rows}
 
 
 class LogRequest(BaseModel):
@@ -117,8 +135,21 @@ class LogRequest(BaseModel):
 @app.post('/docker-logs')
 def logs(req: LogRequest):
     import json
+    import subprocess
+    if req.resource_id == 'proxy_logs':
+        try:
+            proc = subprocess.run(
+                ['docker', 'logs', '--tail', str(req.tail), 'khai_docker_proxy'],
+                capture_output=True, text=True, timeout=10, check=False,
+            )
+            combined = ((proc.stdout or '') + '\n' + (proc.stderr or '')).strip()
+            if proc.returncode == 0 and combined:
+                return {'logs': combined[-16000:]}
+        except Exception:
+            pass
+        return {'logs': json.dumps(app.state.recovery.state('proxy'), ensure_ascii=False)[-16000:]}
     if not req.resource_id.startswith('agent_logs_run_'):
-        raise HTTPException(400, 'Usa agent_logs_run_<id>')
+        raise HTTPException(400, 'Usa agent_logs_run_<id> o proxy_logs')
     eid = req.resource_id[len('agent_logs_'):]
     try:
         result = app.state.engine.get(eid)

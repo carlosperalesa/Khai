@@ -19,10 +19,10 @@ class MemoryEngine:
     def __init__(self, data_dir: str = "data/memory", db_path=None, identity=None):
         self.data_dir = data_dir
         os.makedirs(self.data_dir, exist_ok=True)
-        
+
         self.agent_md_path = os.path.join(self.data_dir, "agent.md")
         self.db_path = os.path.abspath(os.getenv("KHAI_DB_PATH") or os.path.join(self.data_dir, "..", "control.sqlite3"))
-        
+
         if db_path:
             self.db_path = str(db_path)
         self.identity = identity
@@ -72,9 +72,9 @@ class MemoryEngine:
                     metadata_json TEXT
                 )
             ''')
-            
+
             # --- OPENCLAW V3: MÉTODO CIENTÍFICO ---
-            
+
             # Nivel 2: Hipótesis (Conocimiento en evaluación)
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS hypotheses (
@@ -99,7 +99,7 @@ class MemoryEngine:
                     PRIMARY KEY (hypothesis_id, context)
                 )
             ''')
-            
+
             # Nivel 3: Guidelines Consolidadas (Memoria a Largo Plazo)
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS dynamic_guidelines (
@@ -116,7 +116,7 @@ class MemoryEngine:
                     created_at TEXT
                 )
             ''')
-            
+
             # Para el LLMManager
             conn.execute('''
                 CREATE TABLE IF NOT EXISTS provider_status (
@@ -294,11 +294,12 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
         return prompt
 
     def search_memory(self, query: str, limit: int = 6) -> Dict[str, Any]:
-        """Búsqueda unificada sobre USER.md, MEMORY.md, episode_notes_fts y dynamic_guidelines."""
+        """Búsqueda unificada sobre USER.md, MEMORY.md, episode_notes_fts, distilled_lessons y dynamic_guidelines."""
         curated_hits = self.curated.search(query, limit=limit) if getattr(self, 'curated', None) else []
         episode_hits = self.search_episode_notes(query, limit=limit)
         tokens = [t.lower() for t in ''.join(c if c.isalnum() else ' ' for c in str(query or '')).split() if len(t) > 2]
         guideline_hits = []
+        lesson_hits = []
         if tokens:
             try:
                 with self._get_conn() as conn:
@@ -314,10 +315,31 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
                             break
             except sqlite3.Error:
                 pass
+            try:
+                with self._get_conn() as conn:
+                    l_rows = conn.execute(
+                        "SELECT lesson_id, kind, scope, title, lesson, status, occurrences, evidence_refs "
+                        "FROM distilled_lessons WHERE status IN ('approved','factual_active') "
+                        "ORDER BY updated_at DESC LIMIT 60"
+                    ).fetchall()
+                for row in l_rows:
+                    haystack = f"{row['scope']} {row['title']} {row['lesson']}".lower()
+                    if any(tok in haystack for tok in tokens):
+                        item = dict(row)
+                        try:
+                            item['evidence_refs'] = json.loads(item.get('evidence_refs') or '[]')
+                        except Exception:
+                            item['evidence_refs'] = []
+                        lesson_hits.append(item)
+                        if len(lesson_hits) >= limit:
+                            break
+            except sqlite3.Error:
+                pass
         return {
             'query': query,
             'curated': curated_hits,
             'episodes': episode_hits,
+            'lessons': lesson_hits,
             'guidelines': guideline_hits,
         }
 
@@ -344,7 +366,7 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
         with self._get_conn() as conn:
             if success:
                 conn.execute('''
-                    UPDATE hypotheses 
+                    UPDATE hypotheses
                     SET activations = activations + 1,
                         successes = successes + 1,
                         confidence = MIN(1.0, confidence + 0.1)
@@ -352,24 +374,24 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
                 ''', (hyp_id,))
             else:
                 conn.execute('''
-                    UPDATE hypotheses 
+                    UPDATE hypotheses
                     SET activations = activations + 1,
                         failures = failures + 1,
                         confidence = MAX(0.0, confidence - 0.2)
                     WHERE id = ?
                 ''', (hyp_id,))
-                
+
             # Upsert en tabla de contextos
             conn.execute('''
                 INSERT OR IGNORE INTO hypothesis_contexts (hypothesis_id, context, successes, failures)
                 VALUES (?, ?, 0, 0)
             ''', (hyp_id, context))
-            
+
             if success:
                 conn.execute('UPDATE hypothesis_contexts SET successes = successes + 1 WHERE hypothesis_id = ? AND context = ?', (hyp_id, context))
             else:
                 conn.execute('UPDATE hypothesis_contexts SET failures = failures + 1 WHERE hypothesis_id = ? AND context = ?', (hyp_id, context))
-                
+
             conn.commit()
 
     def get_active_hypotheses(self) -> List[Dict]:
@@ -377,7 +399,7 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
         with self._get_conn() as conn:
             cur = conn.execute("SELECT * FROM hypotheses WHERE status = 'evaluating'")
             return [dict(row) for row in cur.fetchall()]
-            
+
     def promote_hypothesis(self, hyp_id: int) -> None:
         """Gradúa una hipótesis a regla consolidada."""
         with self._get_conn() as conn:
@@ -398,7 +420,7 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
             if supersedes:
                 # Marcar la vieja como depreciada
                 conn.execute("UPDATE dynamic_guidelines SET status = 'deprecated' WHERE id = ?", (supersedes,))
-                
+
             cur = conn.execute('''
                 INSERT INTO dynamic_guidelines (topic, scope, rule_text, confidence, supersedes, created_at, last_used, last_success)
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -412,13 +434,13 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
         with self._get_conn() as conn:
             if success:
                 conn.execute('''
-                    UPDATE dynamic_guidelines 
+                    UPDATE dynamic_guidelines
                     SET last_used = ?, last_success = ?, confidence = MIN(1.0, confidence + 0.05)
                     WHERE id = ?
                 ''', (now, now, rule_id))
             else:
                 conn.execute('''
-                    UPDATE dynamic_guidelines 
+                    UPDATE dynamic_guidelines
                     SET last_used = ?, confidence = MAX(0.0, confidence - 0.1)
                     WHERE id = ?
                 ''', (now, rule_id))
@@ -445,11 +467,11 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
             for tag in tags:
                 query_parts.append("(topic LIKE ? OR scope LIKE ?)")
                 params.extend([f"%{tag}%", f"%{tag}%"])
-                
+
             where_clause = " OR ".join(query_parts) if query_parts else "1=1"
-            
+
             cur = conn.execute(f'''
-                SELECT * FROM dynamic_guidelines 
+                SELECT * FROM dynamic_guidelines
                 WHERE status = 'active' AND ({where_clause})
                 ORDER BY confidence DESC
             ''', params)
@@ -497,7 +519,7 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
                 cur = conn.execute(f'''
                     SELECT * FROM long_term_events WHERE content LIKE ?{limit_clause}
                 ''', params)
-            
+
             rows = cur.fetchall()
             events = []
             for row in reversed(rows) if limit else rows:
@@ -509,31 +531,45 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
                 })
             return events
 
-    def get_chat_history(self, limit: int = 12) -> str:
+    def get_chat_history(self, limit: int | None = None, max_chars: int = 24000) -> str:
         with self._get_conn() as conn:
-            cur = conn.execute('''
-                SELECT * FROM long_term_events 
-                WHERE event_type IN ('user_chat', 'khai_chat', 'pixy_chat', 'system_msg') 
-                ORDER BY id DESC LIMIT ?
-            ''', (limit,))
+            if limit is not None:
+                cur = conn.execute('''
+                    SELECT * FROM long_term_events
+                    WHERE event_type IN ('user_chat', 'khai_chat', 'pixy_chat', 'system_msg')
+                    ORDER BY id DESC LIMIT ?
+                ''', (int(limit),))
+            else:
+                cur = conn.execute('''
+                    SELECT * FROM long_term_events
+                    WHERE event_type IN ('user_chat', 'khai_chat', 'pixy_chat', 'system_msg')
+                    ORDER BY id DESC
+                ''')
             rows = cur.fetchall()
-            chat_history = ""
-            for row in reversed(rows):
+            lines = []
+            used = 0
+            for row in rows:
                 content = str(row["content"] or "").strip()
                 if row["event_type"] == "user_chat":
-                    chat_history += f'Usuario: {content}\n'
+                    line = f'Usuario: {content}\n'
                 elif row["event_type"] == "khai_chat":
-                    chat_history += f'Khai: {content}\n'
+                    line = f'Khai: {content}\n'
                 elif row["event_type"] == "pixy_chat":
-                    chat_history += f'Pixy: {content}\n'
+                    line = f'Pixy: {content}\n'
                 elif row["event_type"] == "system_msg":
-                    chat_history += f'[SISTEMA]: {content}\n'
-            return chat_history
+                    line = f'[SISTEMA]: {content}\n'
+                else:
+                    continue
+                if used + len(line) > max_chars and lines:
+                    break
+                lines.append(line)
+                used += len(line)
+            return ''.join(reversed(lines))
 
     def clear_chat_history(self) -> None:
         with self._get_conn() as conn:
             conn.execute('''
-                DELETE FROM long_term_events 
+                DELETE FROM long_term_events
                 WHERE event_type IN ('user_chat', 'khai_chat', 'pixy_chat', 'system_msg')
             ''')
             conn.commit()
@@ -597,7 +633,7 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
         current.pop(key, None)
         self.set_preference("user_profile", current)
         return current
-            
+
     # --- Provider Status (for LLMManager) ---
     def get_provider_status(self) -> Dict[str, float]:
         with self._get_conn() as conn:
@@ -606,7 +642,7 @@ Aprende de preferencias explícitas, correcciones del usuario y ejecuciones veri
             for row in cur.fetchall():
                 status[row["key_id"]] = row["cooldown_until"]
             return status
-            
+
     def set_provider_cooldown(self, key_id: str, cooldown_until: float):
         with self._get_conn() as conn:
             conn.execute('''

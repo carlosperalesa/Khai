@@ -8,8 +8,9 @@ class Diagnosis:
 
     def inspect(self):
         databases = {}
-        for path in self.root.glob('*/*.sqlite3'):
-            if path.parent.name=='backups':
+        candidates = sorted(set(self.root.glob('*.sqlite3')) | set(self.root.glob('*/*.sqlite3')))
+        for path in candidates:
+            if path.parent.name == 'backups' or path.name == 'proxy-owner.sqlite3':
                 continue
             conn = sqlite3.connect(path.resolve().as_uri()+'?mode=ro',uri=True,timeout=5)
             try:

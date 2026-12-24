@@ -334,8 +334,9 @@ class ConversationFlowTests(Fixture):
         self.assertEqual(changed['state'], 'RESOLVING_SCOPE')
         self.assertEqual(changed['goal_revision'], 3)
         self.assertEqual(changed['scope_answers'][-1]['source'], 'owner:change')
-        self.assertEqual(changed['max_generations'], task['max_generations'] + 4)
-        self.assertEqual(changed['max_llm_calls'], task['max_llm_calls'] + 16)
+        from app.pixy.control import INITIAL_TASK_BUDGET
+        self.assertEqual(changed['max_generations'], task['max_generations'] + INITIAL_TASK_BUDGET['generations'])
+        self.assertEqual(changed['max_llm_calls'], task['max_llm_calls'] + INITIAL_TASK_BUDGET['llm_calls'])
         self.assertEqual(len([t for t in self.store.all() if t.get('kind') == 'objective']), 1)
         token = current_goal_revision.set((task['id'], 2))
         try:

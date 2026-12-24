@@ -193,9 +193,23 @@ class LLMManager:
         return spec
 
     def _azure_deployment(self) -> str:
+        from app.voice.models import resolve_model
         secrets = getattr(self, 'secrets', None)
         dep = (secrets.get('AZURE_OPENAI_DEPLOYMENT') if secrets else None) or os.getenv('AZURE_OPENAI_DEPLOYMENT')
-        return str(dep).strip() if dep and str(dep).strip() else 'gpt-6-luna'
+        if dep and str(dep).strip():
+            cleaned = str(dep).strip()
+            spec = resolve_model(cleaned)
+            if spec and spec.get('provider') == 'azure':
+                return spec['id']
+        return 'gpt-6-luna'
+
+    def _azure_fallback_chain(self) -> list[str]:
+        chain = [self._azure_deployment(), 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-6-sol']
+        unique = []
+        for mid in chain:
+            if mid and mid not in unique:
+                unique.append(mid)
+        return unique
 
     @staticmethod
     def _azure_reasoning_effort(deployment: str, kwargs: Dict) -> str | None:
@@ -364,13 +378,13 @@ class LLMManager:
             raise LLMContentRejected('Nano rechazo la solicitud; no se ejecuto ninguna accion.')
         # Fallback Gemini -> Azure OpenAI (credit-backed) when Gemini is unavailable or in cooldown.
         if not tried_azure and not kwargs.get('_skip_azure'):
-            fallback_model = self._azure_deployment()
             has_azure = any(c['type'] == 'azure' and now > status.get(c['id'], 0) for c in self.api_keys_pool)
             if has_azure:
-                logger.warning('Gemini no disponible o en cooldown; fallback a Azure (%s)', fallback_model)
-                ok, result = self._try_azure_call(operation, value, tools, kwargs, fallback_model, status, now, failures)
-                if ok:
-                    return result
+                for fallback_model in self._azure_fallback_chain():
+                    logger.warning('Gemini no disponible o en cooldown; fallback a Azure (%s)', fallback_model)
+                    ok, result = self._try_azure_call(operation, value, tools, kwargs, fallback_model, status, now, failures)
+                    if ok:
+                        return result
         from app.voice.help import MODE_SELECTION_BUTTONS
         self._notify('Nano no está disponible. Elige un modo para continuar.', buttons=MODE_SELECTION_BUTTONS)
         gcp_enabled = getattr(getattr(self, 'dolphin', None), 'gcp_profiles_enabled', True)
@@ -649,16 +663,17 @@ class LLMManager:
             if spec and spec.get('thinking_config'):
                 attempt_payload['generationConfig']['thinkingConfig'] = dict(spec['thinking_config'])
             attempt_timeout = min(kwargs.get('_timeout', 60), 15 if m in {'gemini-3.8-flash', 'gemma-4-31b-it'} else 60)
-            url = f'https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}'
+            url = f'https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent'
+            req_headers = {'Content-Type': 'application/json', 'x-goog-api-key': key}
             try:
-                response = requests.post(url, json=attempt_payload, timeout=attempt_timeout)
+                response = requests.post(url, json=attempt_payload, headers=req_headers, timeout=attempt_timeout)
             except requests.Timeout as exc:
                 last_exc = exc
                 logger.warning('Gemini %s timeout (%.0fs); probando alternativa', m, attempt_timeout)
                 continue
             if response.status_code == 400 and 'thinkingConfig' in attempt_payload['generationConfig'] and 'thinking' in response.text.lower():
                 attempt_payload['generationConfig'].pop('thinkingConfig', None)
-                response = requests.post(url, json=attempt_payload, timeout=attempt_timeout)
+                response = requests.post(url, json=attempt_payload, headers=req_headers, timeout=attempt_timeout)
             if response.status_code in retryable_statuses:
                 logger.warning('Gemini %s respondió HTTP %s; probando alternativa', m, response.status_code)
                 continue
@@ -812,7 +827,7 @@ class LLMManager:
         if kwargs.get("use_web_search", False):
             payload["tools"] = [{"googleSearch": {}}]
             
-        headers = {"Content-Type": "application/json"}
+        headers = {"Content-Type": "application/json", "x-goog-api-key": key}
         models_to_try = [model_name]
         if model_name != DEFAULT_GEMINI_MODEL:
             models_to_try.append(DEFAULT_GEMINI_MODEL)
@@ -831,7 +846,7 @@ class LLMManager:
             if spec and spec.get('thinking_config'):
                 attempt_payload['generationConfig']['thinkingConfig'] = dict(spec['thinking_config'])
             attempt_timeout = min(kwargs.get('_timeout', 60), 15 if m in {'gemini-3.8-flash', 'gemma-4-31b-it'} else 60)
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
             try:
                 response = requests.post(url, json=attempt_payload, headers=headers, timeout=attempt_timeout)
             except requests.Timeout as exc:

@@ -21,6 +21,7 @@ Modo:
 Los cambios se preparan en segundo plano y devuelven su ID.
 
 Sistema:
+/dream - ejecuta Dreams bajo demanda y prepara lecciones para revisar.
 /connect [servicio] - lista o conecta servicios OAuth (Google Calendar, Gmail, Drive, Outlook).
 /pixy o /p - habla con Pixy.
 /health - muestra el estado del sistema.

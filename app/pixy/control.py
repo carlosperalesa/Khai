@@ -12,7 +12,7 @@ from app.kernel.journal import TERMINAL as TERMINAL_JOURNAL
 
 TERMINAL = {"COMPLETED", "FAILED", "CANCELLED", "EXHAUSTED", "UNKNOWN", "UNVERIFIED",
             "UNFULFILLABLE"}
-INITIAL_TASK_BUDGET = {'generations': 4, 'executions': 4, 'llm_calls': 16}
+INITIAL_TASK_BUDGET = {'generations': 4, 'executions': 4, 'llm_calls': 32}
 
 
 class BudgetExceeded(RuntimeError):

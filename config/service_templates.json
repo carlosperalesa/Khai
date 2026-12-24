@@ -142,5 +142,28 @@
     "credential_header": "Authorization",
     "credential_prefix": "Bearer ",
     "effect_contract": null
+  },
+  "microsoft_mail_readonly": {
+    "service_id": "microsoft_mail_readonly",
+    "operation": "list_messages",
+    "version": "v1",
+    "url": "https://graph.microsoft.com/v1.0/me/messages",
+    "method": "GET",
+    "parameters": [
+      "top",
+      "select",
+      "orderby"
+    ],
+    "content_types": [
+      "application/json"
+    ],
+    "max_bytes": 131072,
+    "timeout": 15,
+    "per_minute": 30,
+    "effect": "read",
+    "credential_ref": "MICROSOFT_MAIL_ACCESS_TOKEN",
+    "credential_header": "Authorization",
+    "credential_prefix": "Bearer ",
+    "effect_contract": null
   }
 }

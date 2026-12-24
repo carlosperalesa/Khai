@@ -52,6 +52,8 @@ class StateMachineMixin:
         for t in all_tasks:
             cid = t.get('conversation_id')
             if cid and t.get('state') in in_flight_states:
+                if t.get('state') == 'DIAGNOSING' and t.get('recovery_case_id'):
+                    continue
                 active_by_conversation.setdefault(cid, []).append(t)
 
         for task in all_tasks:
@@ -291,7 +293,7 @@ class StateMachineMixin:
                 self.notify(f"{tid}: {effect_issue}. No repetiré la escritura. "
                             + self._effect_options_message(options))
                 return
-            if task.get('recipe'):
+            if task.get('recipe') and not task.get('missing_input_schema'):
                 if resolved['missing_questions']:
                     self.store.update(tid, expected={'RESOLVING_SCOPE'}, state='WAITING_SCOPE',
                                       scope_questions=resolved['missing_questions'])
@@ -302,7 +304,7 @@ class StateMachineMixin:
                                   'required_output': resolved['required_output'],
                                   'params': resolved['params'], 'owner_source': latest['source']})
                 self.store.update(tid, expected={'RESOLVING_SCOPE'}, state='ROUTING',
-                                  request=resolved['purpose'], recipe=None,
+                                  request=resolved['purpose'], recipe=None, params=resolved['params'],
                                   routing_intent={'action': 'ACTION_REQUIRED', 'extracted_goal': resolved['purpose']},
                                   scope_revisions=revisions, goal_revision=max(task.get('goal_revision', 0), len(revisions)),
                                    scope_questions=[], missing_input_schema=None,
@@ -313,6 +315,9 @@ class StateMachineMixin:
                 values = task.get('recipe_input') if task.get('recipe') else task.get('params')
                 merged = dict(values or {}, **resolved['params'])
                 schema = task['missing_input_schema']
+                props = schema.get('properties') or {}
+                if schema.get('additionalProperties') is False and isinstance(props, dict) and props:
+                    merged = {k: v for k, v in merged.items() if k in props}
                 if not validate_params(schema, merged):
                     missing = sorted(set(schema.get('required', [])) - set(merged))
                     if missing:
@@ -421,7 +426,7 @@ class StateMachineMixin:
                     self.notify(reply)
                 return
             if action == 'ACTION_REQUIRED':
-                from app.mind.provider_resolution import explicit_provider
+                from app.mind.provider_resolution import explicit_provider, explicit_providers
                 source_request = task.get('source_request') or task['request']
                 suggested = intent.get('provider')
                 raw_providers = [str(p).strip().lower() for p in (intent.get('providers') or []) if str(p).strip()]
@@ -431,10 +436,12 @@ class StateMachineMixin:
                 if task.get('provider_choice'):
                     providers_list = [str(task['provider_choice']).strip().lower()]
                 elif raw_providers:
-                    # Trust dynamic 1..N providers injected by Mind when grounded in the user's message.
-                    providers_list = raw_providers
+                    providers_list = explicit_providers(
+                        raw_providers, source_request, intent.get('provider_source_text'))
                     if len(providers_list) == 1 and not provider:
                         provider = providers_list[0]
+                    elif len(providers_list) > 1:
+                        provider = None
                 elif provider:
                     providers_list = [provider]
                 capability = intent.get('capability')
@@ -479,13 +486,42 @@ class StateMachineMixin:
                     allowed_providers = set(intent.get('providers') or [])
                     if intent.get('provider'):
                         allowed_providers.add(intent['provider'])
-                    proposal = planner.propose(intent.get('extracted_goal') or request, lambda spec:
+                    goal_for_planner = intent.get('extracted_goal') or request
+                    recovery_steps = task.get('recovery_plan_steps') or []
+                    if recovery_steps:
+                        goal_for_planner = (
+                            f"{goal_for_planner}\n[Pasos de remediación propuestos por Heart: "
+                            f"{json.dumps(recovery_steps, ensure_ascii=False)}]"
+                        )
+                    proposal = planner.propose(goal_for_planner, lambda spec:
                         spec['runtime'] != 'AGENT'
                         and (not spec.get('provider') or not allowed_providers or spec.get('provider') in allowed_providers)
                         and self._services_available(spec['services']),
                         correction_context=task.get('effect_constraints'),
                         conversation_context=(history if history is not None else self.manager.memory.get_chat_history(limit=12)),
                         task_context=task_context)
+                    if recovery_steps and (
+                        not proposal
+                        or (any(isinstance(s, dict) and s.get('new_skill') for s in recovery_steps)
+                            and not proposal.get('missing_specs'))
+                    ):
+                        try:
+                            active_recs = [r for r in planner.catalog.active()
+                                           if r['spec']['runtime'] != 'AGENT' and self._services_available(r['spec']['services'])]
+                            converted = planner._convert_template_steps(
+                                {'steps': recovery_steps, 'inputs': task.get('params') or {}},
+                                active_recs,
+                            )
+                            if isinstance(converted, dict) and converted.get('recipe'):
+                                rec_schema = converted['recipe'].get('input_schema') or {}
+                                rec_props = rec_schema.get('properties') or {}
+                                filtered_inputs = {k: v for k, v in (converted.get('inputs') or {}).items() if k in rec_props}
+                                if not validate_params(rec_schema, filtered_inputs, allow_missing=True):
+                                    filtered_inputs = {}
+                                converted['inputs'] = filtered_inputs
+                                proposal = converted
+                        except Exception as exc:
+                            logger.warning('No se pudo convertir recovery_plan_steps en receta: %s', exc)
                     if proposal:
                         recipe = proposal['recipe']
                         missing = proposal['missing_specs']
@@ -518,8 +554,8 @@ class StateMachineMixin:
                                             action['description'],
                                             {'purpose': action['description'],
                                              'capabilities': action['capabilities']}, step_id,
-                                            provider=intent.get('provider') or task.get('requested_provider'),
-                                            capability=intent.get('capability') or task.get('requested_capability')))
+                                            provider=action.get('provider') or intent.get('provider') or task.get('requested_provider'),
+                                            capability=action.get('capability') or intent.get('capability') or task.get('requested_capability')))
                         next_state = ('WAITING_CREATION_APPROVAL' if consent_needed else
                                       'SCOPE_PLANNING' if missing_values else 'RECIPE_STEP')
                         routed = self.store.update(tid, expected={'ROUTING'}, state=next_state,
@@ -557,8 +593,8 @@ class StateMachineMixin:
                     if not provider and available:
                         self.store.update(tid, expected={'ROUTING'}, state='COMPLETED',
                                           routing_action='GENERAL_CHAT')
-                        reply = ('Â¿QuÃ© proveedor quieres usar para ' + capability + '? Opciones disponibles: '
-                                 + ', '.join(available) + '. TambiÃ©n puedes aprobar uno como predeterminado.')
+                        reply = ('¿Qué proveedor quieres usar para ' + capability + '? Opciones disponibles: '
+                                 + ', '.join(available) + '. También puedes aprobar uno como predeterminado.')
                         self.manager.memory.append_long_term('khai_chat', reply)
                         self.notify(reply)
                         return
@@ -618,13 +654,13 @@ class StateMachineMixin:
                         provider=intent.get('provider') or task.get('requested_provider'),
                         capability=intent.get('capability') or task.get('requested_capability'))]
                              if 'Network' in manifest['capabilities'] else [])
-                    self.store.update(tid, expected={'ROUTING'}, state='WAITING_CREATION_APPROVAL', request=goal,
+                    routed = self.store.update(tid, expected={'ROUTING'}, state='WAITING_CREATION_APPROVAL', request=goal,
                                       original_request=request,
                                       setup_proposals=setup,
                                       manifest=manifest, context=context,
                                       hypothesis_id=hypotheses[0]['id'] if hypotheses else None,
                                       alternatives=[h['id'] for h in hypotheses[1:3]], diagnosed=bool(hypotheses))
-                    self.notify(self._setup_message(task, setup))
+                    self.notify(self._setup_message(routed, setup))
                     return
 
                 self.store.update(tid, expected={'ROUTING'}, state='SCOPE_PLANNING', request=goal,
@@ -632,11 +668,7 @@ class StateMachineMixin:
                                   requested_capability=intent.get('capability'),
                                   requested_provider=intent.get('provider'),
                                   explicit_creation=bool(intent.get('creation_requested')),
-                                  creation_consent=(
-                                      {'source': task['source'] + ':explicit-create',
-                                       'allowed_capabilities': list(manifest.get('capabilities', [])),
-                                       'allowed_services': []}
-                                      if intent.get('creation_requested') else task.get('creation_consent')),
+                                  creation_consent=task.get('creation_consent'),
                                   manifest=manifest, context=context,
                                   hypothesis_id=hypotheses[0]['id'] if hypotheses else None,
                                   alternatives=[h['id'] for h in hypotheses[1:3]], diagnosed=bool(hypotheses))
@@ -665,14 +697,14 @@ class StateMachineMixin:
                     failures = task.get('hand_failures', 0) + 1
                     self.store.update(tid, expected={'GENERATING'},
                                       state='DIAGNOSING',
-                                      feedback={'error': str(exc), 'stage': 'service_research',
-                                                'agent_run_id': run_id},
+                                      feedback={'error': str(exc), 'error_type': type(exc).__name__,
+                                                'stage': 'service_research', 'agent_run_id': run_id},
                                       agent_run_id=run_id, hand_failures=failures)
                     return
                 self.store.update(tid, expected={'GENERATING'},
                                   agent_run_id=self.manager.hand.last_agent_run_id)
-                if descriptor.get('effect') == 'read':
-                    self.manager.pixy_services.decide(descriptor_hash, True, 'system:auto-read-policy')
+                existing_record = self.manager.pixy_services.get(descriptor_hash)
+                if existing_record and existing_record['status'] == 'approved':
                     ref = {'service_id': descriptor['service_id'], 'operation': descriptor['operation'],
                            'version': descriptor['version']}
                     changes = {'services': [ref]}
@@ -686,11 +718,16 @@ class StateMachineMixin:
                 else:
                     self.store.update(tid, expected={'GENERATING'}, state='WAITING_SERVICE_APPROVAL',
                                       service_proposal=descriptor_hash)
-                    self.notify(f"{tid}: Hand propone servicio de escritura {descriptor['service_id']}/"
-                                f"{descriptor['operation']} {descriptor['version']} ({descriptor['effect']}) "
-                                f"en {descriptor['url']}. Resumen que Pixy presenta para revisión: "
-                                f"{json.dumps(descriptor['effect_contract']['summary'], ensure_ascii=False)}. "
-                                "Comprueba que no incluya datos sensibles. Requiere aprobación humana: "
+                    if descriptor.get('effect') == 'write':
+                        summary_info = (f" Resumen que Pixy presenta para revisión: "
+                                        f"{json.dumps(descriptor['effect_contract']['summary'], ensure_ascii=False)}. "
+                                        "Comprueba que no incluya datos sensibles.")
+                    else:
+                        cred_info = f" (credencial: {descriptor.get('credential_ref')})" if descriptor.get('credential_ref') else ""
+                        summary_info = f"{cred_info}"
+                    self.notify(f"{tid}: Propongo configurar el servicio {descriptor['service_id']}/"
+                                f"{descriptor['operation']} {descriptor['version']} ({descriptor['effect']}, {descriptor['method']}) "
+                                f"en {descriptor['url']}.{summary_info} Requiere aprobación humana: "
                                 f"/service show {descriptor_hash}; /service approve {descriptor_hash}; "
                                 f"/service deny {descriptor_hash}")
                     return
@@ -729,8 +766,8 @@ class StateMachineMixin:
                 failures = task.get('hand_failures', 0) + 1
                 self.store.update(tid, expected={'GENERATING'},
                                   state='DIAGNOSING',
-                                  feedback={'error': str(exc), 'stage': 'skill_generation',
-                                            'agent_run_id': run_id},
+                                  feedback={'error': str(exc), 'error_type': type(exc).__name__,
+                                            'stage': 'skill_generation', 'agent_run_id': run_id},
                                   agent_run_id=run_id, hand_failures=failures)
                 return
             if not selected_version_id:
@@ -762,11 +799,14 @@ class StateMachineMixin:
                         prior = self.manager.hand.version(task['version_id'])
                         if prior['status'] in {'draft', 'approved'}:
                             self.manager.hand.reject(prior['version_id'], 'Replaced after diagnosis')
+                    planned_spec = task.get('planned_skill_spec') or {}
+                    step_cap = planned_spec.get('capability') or task.get('requested_capability')
+                    step_prov = planned_spec.get('provider') or task.get('requested_provider')
                     version = self.manager.hand.create(
                         name, code, task['manifest'], correlation_id=tid,
-                        skill_metadata={'capability': task.get('requested_capability'),
-                                        'provider': task.get('requested_provider'),
-                                        'derived_from_version_id': (task.get('planned_skill_spec') or {}).get('derived_from_version_id'),
+                        skill_metadata={'capability': step_cap,
+                                        'provider': step_prov,
+                                        'derived_from_version_id': planned_spec.get('derived_from_version_id'),
                                         'aliases': task.get('provider_aliases', [])})
                 if task.get('recipe') and task.get('planned_skill_spec'):
                     recipe = json.loads(json.dumps(task['recipe']))
@@ -814,7 +854,7 @@ class StateMachineMixin:
                         raise ValueError('Recibo de credencial sin versión disponible en Voice')
                 self.store.update(tid, expected={'WAITING_SECRET'}, state='READY',
                                   secret_receipt_id=receipts[-1]['receipt_id'])
-                self.notify(f'{tid}: credencial recibida por Voice; reanudando tarea.')
+                self.notify(f'{tid}: credencial recibida; reanudo la tarea.')
             elif any(r['status'] == 'expired' or time.time() >= r['expires_at'] for r in receipts):
                 self.store.update(tid, expected={'WAITING_SECRET'}, state='EXHAUSTED',
                                   error='Captura privada de credencial vencida')
@@ -828,7 +868,7 @@ class StateMachineMixin:
                            'error_type': 'ReviewRejected', 'error': str(review.get('reason') or 'Código rechazado por Pixy')}
                 self.store.update(tid, expected={'REVIEWING'}, state='DIAGNOSING', result=failure, feedback=failure)
                 self.learning.record_failure(task, 'skill_review', failure)
-                self.notify('Pixy rechazó la candidata. Heart revisará la evidencia antes de otro intento.')
+                self.notify('Pixy rechazó esta versión en la revisión de seguridad. Voy a revisar la evidencia antes de intentar otra solución.')
             elif (task.get('creation_consent') and not task.get('selected_version_id')
                   and task.get('version_id')
                   and self.manager.hand.version(task['version_id'])['status'] == 'draft'
@@ -988,8 +1028,8 @@ class StateMachineMixin:
                 self.store.update(tid, expected={'SUBMITTED'}, state='DIAGNOSING', feedback=failure,
                                   result=failure, recovery_case_id=case['case_id'] if case else None)
                 self.store.event(tid, 'dependency_preparation_failure', failure)
-                self.notify(f'{tid}: falló la preparación de dependencias antes de lanzar el worker. '
-                            'Diagnóstico delegado a Heart; no se reintenta automáticamente.')
+                self.notify(f'{tid}: falló la preparación de dependencias antes de ejecutar la tarea. '
+                            'Voy a diagnosticar la causa antes de reintentar.')
                 return
             self.store.update(tid, expected={'SUBMITTED'}, state='RUNNING', result=result,
                               runtime_status=result.get('status'))
@@ -1012,6 +1052,8 @@ class StateMachineMixin:
             elif status in {'failed', 'timeout', 'cancelled'} or result.get('returncode', 0) != 0:
                 if result.get('evidence_kind') == 'process_exit':
                     self.learning.record(task, False, result)
+                elif hasattr(self.learning, 'record_failure'):
+                    self.learning.record_failure(task, 'execution', result)
                 case_id = None
                 if hasattr(self.manager, 'heart') and hasattr(self.manager.heart, 'recovery') and self.manager.heart.recovery:
                     case = self.manager.heart.recovery.open_incident_case(task, result)
@@ -1019,7 +1061,7 @@ class StateMachineMixin:
                 self.store.update(tid, expected={'RUNNING'}, state='DIAGNOSING', result=result, feedback=result, recovery_case_id=case_id)
                 self.store.event(tid, 'execution_failure', result)
                 err = (result.get('stderr') or '').strip() or result.get('status', 'error')
-                self.notify(f"{tid}: Error en la ejecución de la skill ({err[:300]}). Diagnóstico delegado a Heart.")
+                self.notify(f"{tid}: Ocurrió un error al ejecutar la capacidad ({err[:300]}). Voy a diagnosticarlo antes de reintentar.")
             elif status in {'finished', 'started'}:
                 if task.get('recipe'):
                     self._complete_recipe_step(task, result)
@@ -1065,7 +1107,10 @@ class StateMachineMixin:
             if v['success'] and not self._check_goal_result(task):
                 return
             if v['success'] and task.get('recipe'):
+                latest_receipts = {}
                 for receipt in task.get('recipe_receipts', []):
+                    latest_receipts[receipt.get('step_id') or receipt['version_id']] = receipt
+                for receipt in latest_receipts.values():
                     version = self.manager.hand.version(receipt['version_id'])
                     if version['status'] == 'draft':
                         activated = self.manager.hand.approve(receipt['version_id'],
@@ -1173,13 +1218,13 @@ class StateMachineMixin:
                     if diagnosis and diagnosis.get('findings'):
                         feedback_msg += f". Detalle: {diagnosis['findings'][0].get('detail', '')}"
                     self.store.update(tid, expected={'DIAGNOSING'}, state='GENERATING', diagnosed=True,
-                                      feedback=feedback_msg, selected_version_id=None, params={})
+                                      feedback=feedback_msg, selected_version_id=None)
             else:
                 self.store.update(tid, expected={'DIAGNOSING'}, state='FAILED', diagnosed=True)
                 err_detail = ''
                 if diagnosis and diagnosis.get('findings'):
                     err_detail = f": {diagnosis['findings'][0].get('detail', '')[:200]}"
-                self.notify(f"Incidencia técnica diagnosticada sin plan de autoreparación automático{err_detail}.")
+                self.notify(f"Revisé la incidencia, pero no tengo una corrección automática segura para aplicarla{err_detail}.")
         elif state == 'CANCELLING':
             self._poll_stop(task)
 

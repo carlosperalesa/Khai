@@ -269,8 +269,23 @@ class Coordinator(
             logger.info('Resultado obsoleto descartado para %s', task['id'])
         except BudgetExceeded as exc:
             try:
-                self.store.update(task['id'], state='EXHAUSTED', error=str(exc))
-                self.notify(f"{task['id']}: Presupuesto agotado ({str(exc)}). Registrado para diagnóstico y remediación de Heart.")
+                current = self.store.get(task['id']) or task
+                recovery = getattr(getattr(self.manager, 'heart', None), 'recovery', None)
+                case = None
+                if recovery is not None and hasattr(recovery, 'open_incident_case'):
+                    try:
+                        case = recovery.open_incident_case(
+                            current,
+                            {'error': str(exc), 'error_type': 'BudgetExceeded', 'stage': current.get('state', '').lower()},
+                        )
+                    except Exception:
+                        case = None
+                self.store.update(task['id'], state='EXHAUSTED', error=str(exc),
+                                  recovery_case_id=case['case_id'] if isinstance(case, dict) else current.get('recovery_case_id'))
+                if isinstance(case, dict) and case.get('case_id'):
+                    self.notify(f"{task['id']}: Alcancé el límite de pasos para esta tarea ({str(exc)}). Ya abrí un diagnóstico interno para revisarlo.")
+                else:
+                    self.notify(f"{task['id']}: Alcancé el límite de pasos para esta tarea ({str(exc)}) y no pude abrir un diagnóstico automático.")
             except StaleGoalRevision:
                 pass
         except (requests.RequestException, ConnectionError) as exc:
@@ -310,7 +325,7 @@ class Coordinator(
             self.store.update(tid, expected={'DIAGNOSING'}, state='UNKNOWN' if uncertain else 'FAILED',
                               diagnosed=True, diagnosis_error=type(exc).__name__)
             self.store.event(tid, 'diagnosis_failed', {'error_type': type(exc).__name__})
-            self.notify(f'{tid}: el diagnóstico no pudo completarse; evidencia conservada para Pixy.')
+            self.notify(f'{tid}: no pude completar el diagnóstico automático; conservé la evidencia para revisión con Pixy.')
             return
         dispatched = bool(current.get('execution_id'))
         stage = 'routing_recipe' if state == 'RECIPE_STEP' else state.lower()
@@ -346,13 +361,53 @@ class Coordinator(
             except Exception:
                 logger.exception('Falló el job aislado de LLM para %s', task_id)
 
+    def reconcile_interrupted(self):
+        """Reconcile non-terminal tasks interrupted mid-flight by a process restart."""
+        interrupted_states = {'ROUTING', 'GENERATING', 'REVIEWING', 'SCOPE_PLANNING'}
+        count = 0
+        for task in self.store.all():
+            state = task.get('state')
+            if state not in interrupted_states:
+                continue
+            cycle = self.journal.get(self.journal.cycle_id('task', task['id']))
+            attempt_id = f"{task['id']}:{task.get('attempt_number', 1)}:{task.get('goal_revision', 0)}"
+            attempt_cycle = self.journal.get(self.journal.cycle_id('task_attempt', attempt_id))
+            if (cycle and cycle.get('status') == 'unknown') or (attempt_cycle and attempt_cycle.get('status') == 'unknown'):
+                failure = {
+                    'status': 'failed',
+                    'stage': state.lower(),
+                    'dispatched': False,
+                    'error_type': 'ProcessInterrupted',
+                    'error': f'Proceso reiniciado mientras la tarea estaba en {state}.',
+                }
+                try:
+                    self.store.update(task['id'], expected={state}, state='DIAGNOSING',
+                                      result=failure, feedback=failure,
+                                      error='ProcessInterrupted')
+                    count += 1
+                except Exception:
+                    pass
+        return count
+
     async def run(self):
         if self.lock.file is None:
             self.lock.acquire()
         try:
             last_health = 0
+            last_scheduler = 0
             while not self.stopping:
                 await asyncio.to_thread(self.tick, True)
+                if time.monotonic() - last_scheduler >= 5:
+                    try:
+                        sched = getattr(self.manager, 'scheduler', None)
+                        mbox = getattr(self.manager, 'voice_mailbox', None)
+                        if sched is not None and hasattr(sched, 'tick'):
+                            dispatched = await asyncio.to_thread(sched.tick, mailbox=mbox)
+                            if dispatched:
+                                self._schedule_mailbox()
+                    except Exception:
+                        logger.exception('Falló el tick del Scheduler; el coordinador continúa')
+                    last_scheduler = time.monotonic()
                 if time.monotonic() - last_health > 60:
                     try:
                         await self.manager.heart._fast_beat_basal()

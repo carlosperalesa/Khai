@@ -346,7 +346,18 @@ class RecipeAndControlMixin:
         if (corrective_instruction is not None and corrective_instruction != plan['corrective_instruction']
                 or proposed_steps is not None and proposed_steps != plan['proposed_steps']):
             raise PermissionError('Remediation instructions differ from the approved plan')
-        retried = self.manager.hand.remediate_task(order, lambda task: build_attempt(task, order))
+        def _transition(task):
+            updated = build_attempt(task, order)
+            if not updated.get('conversation_id'):
+                owner = str(getattr(getattr(self.manager, 'telegram', None), 'user_id', '') or '')
+                if owner and hasattr(self, 'conversations'):
+                    try:
+                        updated['conversation_id'] = self.conversations.session(owner, owner)
+                    except Exception:
+                        pass
+            return updated
+
+        retried = self.manager.hand.remediate_task(order, _transition)
         self.notify('Reparacion autorizada programada; su resultado sigue pendiente de verificacion.')
         return retried
 

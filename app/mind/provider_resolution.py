@@ -33,3 +33,16 @@ def explicit_provider(provider, source, evidence=None):
         if not _negates_token(source_low, re.escape(head)):
             return provider
     return None
+
+
+def explicit_providers(providers, source, evidence=None):
+    """Validate a dynamic 0..N provider list against explicit mention and negation in source text."""
+    result = []
+    for item in (providers or []):
+        cleaned = str(item or '').strip().lower()
+        if not cleaned:
+            continue
+        validated = explicit_provider(cleaned, source, evidence)
+        if validated and validated not in result:
+            result.append(validated)
+    return result

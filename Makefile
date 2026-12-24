@@ -16,7 +16,7 @@ start: ## Inicia el sistema Khai
 
 stop: ## Detiene el sistema Khai
 	@echo "Deteniendo sistema..."
-	$(KHAI_CMD) stop
+	docker compose down
 
 restart: stop start ## Reinicia el sistema
 
@@ -25,10 +25,10 @@ logs: ## Muestra los últimos 50 registros de logs en vivo
 	tail -n 50 -f data/logs/*.log
 
 stats: ## Muestra estado del sistema
-	@docker exec khai_core python -c "from app.bootstrap import ModuleManager; m = ModuleManager(); print(m.heart.check_integrity())"
+	@docker exec khai_core python -c "from app.bootstrap import ModuleManager; m = ModuleManager(); print(m.heart.run_diagnostic_fast())"
 
 health: ## Alias para stats
-	@docker exec khai_core python -c "from app.bootstrap import ModuleManager; m = ModuleManager(); print(m.heart.check_integrity())"
+	@docker exec khai_core python -c "from app.bootstrap import ModuleManager; m = ModuleManager(); print(m.heart.run_diagnostic_fast())"
 
 setup: ## Configura el entorno inicial (carpetas y BD)
 	@echo "Creando directorios y configurando BD..."

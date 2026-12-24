@@ -333,6 +333,11 @@ class SkillContractTests(unittest.TestCase):
                                                       'capabilities': ['Network']})
                     coordinator.advance(task)
                     res = coordinator.store.get(task['id'])
+                    self.assertEqual(res['state'], 'WAITING_SERVICE_APPROVAL')
+                    manager.pixy.direct_response('service approve ' + res['service_proposal'], source='owner:approve-fx')
+                    coordinator.advance(coordinator.store.get(task['id']))
+                    coordinator.advance(coordinator.store.get(task['id']))
+                    res = coordinator.store.get(task['id'])
                     self.assertEqual(res['state'], 'REVIEWING')
                     self.assertEqual(res['services'], [{
                         'service_id': 'fx', 'operation': 'rate', 'version': 'v1'}])
@@ -854,8 +859,12 @@ class RecipeExecutionTests(unittest.TestCase):
         self.assertEqual(revised['state'], 'RESOLVING_SCOPE')
         self.assertEqual(revised['id'], task['id'])
         self.assertEqual(len(revised['recipe_attempts'][0]['receipts']), 2)
+        from app.pixy.control import INITIAL_TASK_BUDGET
         self.assertEqual((revised['max_generations'], revised['max_executions'],
-                          revised['max_llm_calls']), (8, 8, 32))
+                          revised['max_llm_calls']),
+                         (2 * INITIAL_TASK_BUDGET['generations'],
+                          2 * INITIAL_TASK_BUDGET['executions'],
+                          2 * INITIAL_TASK_BUDGET['llm_calls']))
         self.assertEqual((revised['generations'], revised['executions'],
                           revised['llm_calls']),
                          (before_feedback['generations'], before_feedback['executions'],
@@ -866,7 +875,10 @@ class RecipeExecutionTests(unittest.TestCase):
         self.coordinator.accept_review_reply('owner:second-correction', 'Todavía falta un dato')
         again = self.coordinator.store.get(task['id'])
         self.assertEqual((again['max_generations'], again['max_executions'],
-                          again['max_llm_calls']), (12, 12, 48))
+                          again['max_llm_calls']),
+                         (3 * INITIAL_TASK_BUDGET['generations'],
+                          3 * INITIAL_TASK_BUDGET['executions'],
+                          3 * INITIAL_TASK_BUDGET['llm_calls']))
         self.assertEqual(len(again['budget_extensions']), 2)
 
     def test_reviewed_write_revision_targets_original_resource(self):
