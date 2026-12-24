@@ -43,9 +43,10 @@ Khai es un agente autónomo y personal diseñado para investigar, construir, rev
 - **Mind / Brain:** Interpreta el lenguaje natural y actúa como el **wrapper humano bidireccional** del sistema: erradica la amnesia conversacional en preguntas de alcance (`scope`), controla el perfil y preferencias del usuario (idioma, ciudad, unidades métricas), deduce parámetros contextuales evitando preguntas redundantes, humaniza las consultas y traduce las salidas técnicas en respuestas fluidas. Además, conecta con Heart mediante la herramienta `report_issue` para registrar quejas y discrepancias semánticas como incidentes cognitivos. Incorpora **Brain** (`app/mind/brain/`) para coordinar el razonamiento profundo, la selección de modelos, el ciclo de vida de nodos acelerados y el fallback inmediato a Nano con selección interactiva.
 - **Hand:** Ciclo activo de herramientas persistente; investiga, construye código, valida esquemas, repara y evoluciona skills bajo el estándar canónico de versionado de 3 dígitos (`.001`, `.002`, `.003` y rollback correlativo desde zip en sandbox sin red bajo el Protocolo de Evolución de Khai).
 - **Pixy:** Custodia de gobernanza, autoridad, secretos, contratos y administración de nivel Root (personalidad en `agent.md` y directivas en `dynamic_guidelines`); solicita confirmación explícita con opciones claras para cualquier modificación root, efecto externo o costo.
-- **Heart:** Diagnóstico profundo ante fallos técnicos (`CoreEyes`) y autopsias cognitivas ante discrepancias semánticas (`cognitive_discrepancy`), emitiendo órdenes de evolución de habilidades (`evolve_skill`) hacia Hand.
+- **Heart:** Diagnóstico profundo ante fallos técnicos (`CoreEyes` con logs deduplicados e inspección de solo lectura de `app/**/*.py`, bloqueando `data/` y secretos) y autopsias cognitivas ante discrepancias semánticas (`cognitive_discrepancy`), emitiendo órdenes de evolución de habilidades (`evolve_skill`) hacia Hand o diagnósticos precisos del Core para validación de Pixy y del propietario.
 - **Voice:** Concentra el acceso a redes externas, gestión segura de secretos y puntos de enlace de mensajería (Telegram).
-- **Dreams:** Registra episodios de ejecución, extrae aprendizajes técnicos y propone mejoras al catálogo.
+- **Dreams:** Guarda episodios de ejecuciones verificadas, fallos y recuperaciones con evidencia. La destilación semántica con LLM y la consolidación de lecciones solo se ejecutan cuando el propietario envía `/dream`; las lecciones que propongan cambios a MEMORY.md, USER.md o reglas requieren aprobación vía Pixy.
+- **Scheduler Durable (`app/kernel/scheduler.py`):** Recordatorios puntuales/recurrentes y tareas programadas en SQLite sin `cron` del SO, con botones inline en Telegram (`10 min`, `30 min`, `1 hr`, `Otro`, `Listo`), envío garantizado ante *misfire* indicando atraso, confirmación explícita en cada disparo para tareas de escritura y aprobación Pixy `y/n` para rutinas de alta frecuencia (`< 1 h`).
 
 ---
 
@@ -74,6 +75,8 @@ Khai opera bajo un esquema desacoplado y complementario:
 ---
 
 ## Comandos Operativos
+
+En Telegram, /dream ejecuta manualmente la consolidación de experiencias y prepara lecciones para revisión.
 
 ```bash
 make start      # Inicia el sistema Khai
